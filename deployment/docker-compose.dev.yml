@@ -1,0 +1,363 @@
+# دستیار هوشمند نقشه‌خوانی — the DEVELOPMENT stack.
+#
+#   docker compose -f docker-compose.dev.yml up -d --build
+#
+# One self-contained file. Not an override — do NOT combine it with
+# docker-compose.yml; it replaces it for development.
+#
+# ┌──────────────────────────────────────────────────────────────────────────┐
+# │ WHAT IS REAL                                                             │
+# │   postgres, redis, minio, neo4j, qdrant   — the actual databases         │
+# │   api, worker, ingest-worker, frontend    — the actual application       │
+# │   nginx                                   — the panel's front door       │
+# │                                                                          │
+# │ WHAT IS FAKE                                                             │
+# │   detector, llama, vllm, embedding        — all four served by           │
+# │                                             the model-mock repo          │
+# └──────────────────────────────────────────────────────────────────────────┘
+#
+# NO GPU. NO MODEL WEIGHTS. NO BIG IMAGES. Only two images are ever built here
+# and both are small: the application image (python:3.11-slim, no torch, no apt
+# layer) and the mock model server (python:3.12-slim, three pure-Python
+# dependencies). The real GPU images — the detector and embedding repos,
+# which pull the CUDA torch stack — are NOT referenced by this file at all, so
+# `up --build` never touches them. That is the point: a full working stack on a
+# laptop in a couple of minutes.
+#
+# The catch, and it is the only one: the model answers are canned. Every sheet
+# ingested here gets the same three detected regions and an invented drawing
+# number. Every /health and /v1/models response says `"mock": true` so you can
+# tell in one curl. Never point this at an archive you intend to keep.
+#
+# Failure injection, for exercising the retry and requeue paths:
+#   MOCK_FAIL_MODE=timeout|malformed|empty|http500|truncated|repetition
+#   MOCK_FAIL_TIMES=0        # 0 = fail every call, n = fail the next n
+#   ...or per request, without a restart:  curl -H 'X-Mock-Fail: http500' ...
+#
+# Sheets that need attention, to fill every dashboard card from one upload:
+#   MOCK_PROBLEMS=mixed      # in .env; none (default) | mixed | a list of scenarios
+#   MOCK_PROBLEM_RATE=0.5    # about this share of sheets gets a problem
+#   Off by default: the backend's end-to-end tests expect clean sheets. With
+#   `mixed`, an upload fills all five cards — نرمال، نیازمند بررسی، هشداردارها،
+#   کنار گذاشته شده and خطا در پردازش (the last from the detector_unavailable
+#   scenario; the short PIPELINE_OUTAGE_* overrides below let it settle fast).
+
+name: naghshekhani-dev
+
+# Every mock is the same image with a different role. Anchored so the four
+# service definitions below cannot drift apart.
+#
+# Only `detector` carries the `build:` for it. With `build:` in this anchor all
+# four services built the same tag at once, and on Docker Desktop's containerd
+# image store the three that finished second failed the whole build with
+# `image "naghshekhani-mock-model-server:latest": already exists`, cancelling
+# the api and frontend builds with them. The other three only name the image;
+# compose builds it once and does not try to pull a tag another service builds.
+x-mock: &mock
+  image: naghshekhani-mock-model-server:latest
+  restart: unless-stopped
+  environment: &mock-env
+    MOCK_PORT: 8000
+    MOCK_FAIL_MODE: ${MOCK_FAIL_MODE:-none}
+    MOCK_FAIL_TIMES: ${MOCK_FAIL_TIMES:-0}
+    # Fill the "set aside" and "needs review" pages: a share of the sheets
+    # comes back with the faults a real model produces. See .env.example.
+    MOCK_PROBLEMS: ${MOCK_PROBLEMS:-none}
+    MOCK_PROBLEM_RATE: ${MOCK_PROBLEM_RATE:-0.5}
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+    interval: 5s
+    timeout: 5s
+    retries: 10
+    start_period: 5s
+
+# The application image, built once and run in three roles.
+x-app: &app
+  build:
+    context: ../backend
+  image: naghshekhani-app:latest
+  restart: unless-stopped
+  env_file: .env
+  environment: &app-env
+    # Overrides on top of .env, which is written for the production stack.
+    APP_ENV: development
+    # .env may carry a production key; dev does not need a real one, but the
+    # API refuses to start without something long enough.
+    SECRET_KEY: ${SECRET_KEY:-dev-only-secret-key-not-for-production-use-000000}
+    # Every model is the mock, reached by service name on the compose network.
+    DETECTOR_BASE_URL: http://detector:8000
+    EMBEDDING_BASE_URL: http://embedding:8000
+    OCR_BASE_URL: http://llama:8000/v1
+    STRUCT_BASE_URL: http://vllm:8000/v1
+    # The mock reports this width on /v1/models and the app sizes its Qdrant
+    # collection from it. Recreate the collection if you change it.
+    PIPELINE_SAVE_DEBUG: "false"
+    # Short outage backoff on the dev stack: the mock's `detector_unavailable`
+    # scenario (MOCK_PROBLEMS=mixed) makes a share of sheets look like an
+    # unreachable model server, and these defaults let them land in the «خطا در
+    # پردازش» worklist in a few seconds instead of the production ~6 minutes.
+    PIPELINE_OUTAGE_RETRY_SECONDS: ${PIPELINE_OUTAGE_RETRY_SECONDS:-3}
+    PIPELINE_OUTAGE_MAX_ATTEMPTS: ${PIPELINE_OUTAGE_MAX_ATTEMPTS:-2}
+
+services:
+  # ══ Data ═══════════════════════════════════════════════════════════════════
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DBNAME:-naghshekhani}
+      POSTGRES_USER: ${PG_USER:-admin}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-admin}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "${PG_BIND:-127.0.0.1}:${PG_HOST_PORT:-5438}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-admin} -d ${PG_DBNAME:-naghshekhani}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # None of the production tuning: a laptop does not have an 800k-document
+    # import to absorb, and shared_buffers=1GB on a dev machine is rude.
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redisdata:/data
+
+  minio:
+    # Docker Hub no longer serves minio/minio publicly ("requested access to
+    # the resource is denied"): MinIO stopped publishing community images. Set
+    # MINIO_IMAGE in .env to the image you use. It must keep the stock
+    # interface: `server /data --console-address :9001`, MINIO_ROOT_USER /
+    # MINIO_ROOT_PASSWORD, and `mc` for the healthcheck below.
+    image: ${MINIO_IMAGE:-minio/minio:latest}
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    volumes:
+      - miniodata:/data
+    ports:
+      # The console IS published here, unlike production. Being able to look at
+      # what the pipeline stored is most of the value of a dev stack.
+      - "${BIND_ADDR:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  neo4j:
+    image: neo4j:5-community
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-admin1234}
+      # A quarter of production's heap. This is a laptop.
+      NEO4J_server_memory_heap_max__size: 512M
+      NEO4J_server_memory_pagecache_size: 256M
+    volumes:
+      - neo4jdata:/data
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${NEO4J_HTTP_PORT:-7474}:7474"
+      - "${BIND_ADDR:-127.0.0.1}:${NEO4J_BOLT_PORT:-7687}:7687"
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: unless-stopped
+    volumes:
+      - qdrantdata:/qdrant/storage
+    ports:
+      # 16333 on the host, not 6333. Windows reserves 6330-6429 for Hyper-V /
+      # WinNAT (`netsh interface ipv4 show excludedportrange protocol=tcp`), so
+      # binding 6333 fails with "An attempt was made to access a socket in a way
+      # forbidden by its access permissions" even though nothing is using it.
+      #
+      # Only the HOST side moved. The container still listens on 6333 and the
+      # application still reaches it at `qdrant:6333` over the compose network,
+      # so QDRANT_URL in .env needs no change. Point your browser or curl at
+      # http://127.0.0.1:16333/dashboard instead.
+      - "${BIND_ADDR:-127.0.0.1}:${QDRANT_HOST_PORT:-16333}:6333"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # ══ Models — all four are mocks ════════════════════════════════════════════
+  # Same service names as production, so .env and the application need no
+  # knowledge that they are talking to a stand-in.
+
+  # Region detection. In production this is the detector repo: a CUDA image with
+  # torch, ultralytics and a mounted best-26s.pt. Here it is 40 lines of Python
+  # scaling three canned rectangles to whatever image size the request declares
+  # — it never decodes the sheet, which is why /v1/detect carries width/height.
+  detector:
+    <<: *mock
+    # The one service that builds the shared mock image (see x-mock above).
+    build:
+      context: ../model-mock
+    environment:
+      <<: *mock-env
+      MOCK_ROLE: detector
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${DETECTOR_HOST_PORT:-8003}:8000"
+
+  # OCR. In production, dots.mocr on llama.cpp.
+  llama:
+    <<: *mock
+    environment:
+      <<: *mock-env
+      MOCK_ROLE: ocr
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${OCR_HOST_PORT:-8008}:8000"
+
+  # Structuring. In production, Qwen3.6-35B-A3B-FP8 on vLLM.
+  vllm:
+    <<: *mock
+    environment:
+      <<: *mock-env
+      MOCK_ROLE: struct
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${STRUCT_HOST_PORT:-8001}:8000"
+
+  # Embedding. In production, the embedding repo (jina-embeddings-v5-omni).
+  embedding:
+    <<: *mock
+    environment:
+      <<: *mock-env
+      MOCK_ROLE: embedding
+      # The vector width reported on /v1/models. The app sizes its Qdrant
+      # collection from it, so a collection built here only accepts real
+      # vectors if this matches the real model — recreate it when switching.
+      MOCK_EMBEDDING_DIM: ${MOCK_EMBEDDING_DIM:-1024}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${EMBEDDING_HOST_PORT:-8002}:8000"
+
+  # ══ Application ════════════════════════════════════════════════════════════
+  api:
+    <<: *app
+    command: ["api"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio:    { condition: service_healthy }
+      redis:    { condition: service_started }
+      qdrant:   { condition: service_healthy }
+    ports:
+      - "${API_HOST_PORT:-8080}:8080"
+    volumes:
+      # The archive, same read-only bind the workers get. `api` had the
+      # INGEST_ROOT env var but not the mount, and the two endpoints that
+      # read the filesystem live here, not in a worker: GET /ingest/browse
+      # lists the directory, so with no mount it 404'd on every request and
+      # the folder picker reported the archive as unreachable. POST
+      # /ingest/folder resolves the path through it before queueing the scan.
+      - ${ARCHIVE_PATH:-./archive}:/data/archive:ro
+      # Live source. Without this the container runs the copy baked into the
+      # image at build time, so editing ../backend/app on the host changes nothing until
+      # a full rebuild - which is not what anyone wants from a dev stack.
+      # Read-only because the image already sets PYTHONDONTWRITEBYTECODE=1 and
+      # nothing in here should be writing to your working tree.
+      - ../backend/app:/app/app:ro
+      - ../backend/manage.py:/app/manage.py:ro
+      - ../backend/alembic:/app/alembic:ro
+    healthcheck:
+      # Python, not curl: the application image has no apt layer, so curl is
+      # not in it. The interpreter makes the same request.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    depends_on:
+      api:       { condition: service_started }
+      # All four models, healthy. Same gates as production — a worker that
+      # starts early just burns the queue raising connection errors.
+      detector:  { condition: service_healthy }
+      llama:     { condition: service_healthy }
+      vllm:      { condition: service_healthy }
+      embedding: { condition: service_healthy }
+    volumes:
+      - ${ARCHIVE_PATH:-./archive}:/data/archive:ro
+      - ../backend/app:/app/app:ro
+    # No GPU reservation and no ./models mount. Detection is an HTTP call now,
+    # so this is an ordinary CPU container — which is what lets this whole file
+    # run on a machine with no NVIDIA runtime.
+
+  # The Neo4j and Qdrant mirror syncs, on their own worker. They used to share
+  # the pipeline worker, where each one waited behind a sheet that takes
+  # minutes — so both projections ran minutes behind PostgreSQL for no reason.
+  # Needs no model server: it reads the database and writes the two mirrors.
+  graph-worker:
+    <<: *app
+    command: ["graph-worker"]
+    depends_on:
+      api: { condition: service_started }
+    volumes:
+      - ../backend/app:/app/app:ro
+
+  ingest-worker:
+    <<: *app
+    command: ["ingest-worker"]
+    depends_on:
+      api: { condition: service_started }
+    volumes:
+      - ${ARCHIVE_PATH:-./archive}:/data/archive:ro
+      - ../backend/app:/app/app:ro
+
+  # Draws the detector's saved boxes on the stored sheets, to judge the detector.
+  # Not started by `up`; run it on demand (output lands in ./detections):
+  #   docker compose -f docker-compose.dev.yml run --rm draw-detections --limit 50
+  #   ... run --rm draw-detections --status dirty --label text --min-conf 0.3
+  # It is the application image, so the database and MinIO settings come from
+  # .env and the modules (sqlalchemy, minio, pillow) are already installed.
+  draw-detections:
+    <<: *app
+    profiles: ["tools"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio:    { condition: service_started }
+    entrypoint: ["bash", "/entrypoint.sh", "python", "/tools/draw_detections.py", "--out", "/out"]
+    volumes:
+      - ../backend/scripts:/tools:ro
+      - ${DETECTIONS_OUT:-./detections}:/out
+
+  # `npm run preview` on :3000, reached only through nginx.
+  frontend:
+    build:
+      context: ../frontend
+    image: naghshekhani-frontend:latest
+    restart: unless-stopped
+
+  # The panel's front door and the only port users reach: /api to the API,
+  # everything else to `frontend`. The config is a template filled from
+  # API_UPSTREAM / FRONTEND_UPSTREAM at start (nginx.conf), because in
+  # production the API is on another server. No depends_on api for the same
+  # reason: `up nginx` on the panel's server brings up nginx and frontend only.
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on:
+      - frontend
+    environment:
+      API_UPSTREAM: ${API_UPSTREAM:-http://api:8080}
+      FRONTEND_UPSTREAM: ${FRONTEND_UPSTREAM:-http://frontend:3000}
+    volumes:
+      - ./nginx.conf:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "${FRONTEND_HOST_PORT:-3000}:80"
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  neo4jdata:
+  qdrantdata:

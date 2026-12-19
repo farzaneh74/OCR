@@ -1,0 +1,495 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Fonts — NeginDS.
+
+   The design system's rule is two families and no third: B Yekan+ for Persian,
+   Roboto for Latin and for digits. The stack below says exactly that. Roboto
+   comes first and carries no Arabic-script glyphs, so every Latin letter and
+   ASCII digit is drawn by Roboto and every Persian letter and Persian digit
+   falls through to the Persian face.
+
+   Everything is served from this bundle — nothing from a CDN, because the
+   system runs air-gapped. Roboto is the @fontsource package, imported in
+   main.tsx. B Yekan+ is a licensed face that is not in this repository: it is
+   used when installed on the machine (`local()`), and Vazirmatn, which is
+   bundled, stands in for it everywhere else. To ship it, drop its .woff2
+   files in public/fonts and add a `url()` source to the rule below.
+   ═══════════════════════════════════════════════════════════════════════════ */
+@font-face { font-family: 'B Yekan Plus'; src: local('B Yekan+'), local('BYekan+'), local('B Yekan Plus'), local('YekanBakh'); font-weight: 100 900; font-display: swap; }
+
+@font-face { font-family: 'Vazirmatn'; src: url('/fonts/Vazirmatn-Light.ttf') format('truetype');      font-weight: 300; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Vazirmatn'; src: url('/fonts/Vazirmatn-Regular.ttf') format('truetype');    font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Vazirmatn'; src: url('/fonts/Vazirmatn-Medium.ttf') format('truetype');     font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Vazirmatn'; src: url('/fonts/Vazirmatn-SemiBold.ttf') format('truetype');   font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Vazirmatn'; src: url('/fonts/Vazirmatn-Bold.ttf') format('truetype');       font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Vazirmatn'; src: url('/fonts/Vazirmatn-ExtraBold.ttf') format('truetype');  font-weight: 800; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Vazirmatn'; src: url('/fonts/Vazirmatn-Black.ttf') format('truetype');      font-weight: 900; font-style: normal; font-display: swap; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Design tokens — NeginDS (Penpot: "Panel redesign — NeginDS"), mapped onto
+   shadcn's semantic names so every primitive picks them up.
+
+   The design's own rules, which the values below exist to serve (TailAdmin look):
+     · indigo (action/primary #465FFF) is for the primary action, the active menu
+       item and focus — nothing else;
+     · text is grey and near-black;
+     · every surface — the main menu included — is white with a border/subtle
+       divider; dark surfaces survive only on the marketing bands (login,
+       landing, profile cover) and in dark mode.
+
+   Kept in hex: GraphCanvas reads some of these straight off :root with
+   getComputedStyle and hands them to a canvas, which wants a plain colour.
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root {
+  /* ── shadcn semantic tokens ─────────────────────────────────────────────── */
+  --background:             #F9FAFB;   /* bg/default      gray.025  */
+  --foreground:             #1D2939;   /* text/default    gray.800  */
+  --card:                   #FFFFFF;   /* bg/elevated               */
+  --card-foreground:        #1D2939;
+  --popover:                #FFFFFF;
+  --popover-foreground:     #1D2939;
+  --primary:                #465FFF;   /* action/primary  brand.500 */
+  --primary-foreground:     #FFFFFF;
+  --secondary:              #F2F4F7;   /* bg/subtle       gray.100  */
+  --secondary-foreground:   #475467;   /* text/secondary  gray.600  */
+  --muted:                  #F2F4F7;
+  --muted-foreground:       #667085;   /* gray.500, AA on white */
+  --accent:                 #ECF3FF;   /* action/primary-subtle-bg  brand.50 */
+  --accent-foreground:      #465FFF;
+  --destructive:            #F04438;   /* action/danger   error.500 */
+  --destructive-foreground: #FFFFFF;
+  --border:                 #E4E7EC;   /* border/subtle   gray.200  */
+  --input:                  #D0D5DD;   /* border/default  gray.300  */
+  --ring:                   #465FFF;
+
+  --chart-1:                #465FFF;   /* brand      */
+  --chart-2:                #12B76A;   /* green      */
+  --chart-3:                #0BA5EC;   /* ocean-blue */
+  --chart-4:                #F79009;   /* yellow     */
+  --chart-5:                #9826C9;   /* purple     */
+
+  /* Status hues, each with its subtle background and a text shade dark enough
+     to read on that background. */
+  --success:                #12B76A;
+  --success-subtle:         #ECFDF3;
+  --success-text:           #039855;
+  --warning:                #F79009;
+  --warning-subtle:         #FFFAEB;
+  --warning-text:           #DC6803;
+  --danger:                 #F04438;
+  --danger-subtle:          #FEF3F2;
+  --danger-text:            #D92D20;
+  --info:                   #0BA5EC;
+  --info-subtle:            #F0F9FF;
+  --info-text:              #0B7FC7;
+  --orange:                 #FB6514;
+  --orange-subtle:          #FFF4ED;
+  --orange-text:            #EC4A0A;
+  --purple:                 #9826C9;
+  --purple-subtle:          #F2E4FA;
+  --purple-text:            #8421AE;
+
+  --border-hover:           rgba(152, 162, 179, 0.9);
+  --subtle-foreground:      #98A2B3;   /* text/subtle  gray.400 */
+
+  /* The main menu — white, like the rest of the panel (TailAdmin). */
+  --sidebar:                        #FFFFFF;
+  --sidebar-foreground:             #475467;   /* gray.600 nav text */
+  --sidebar-primary:                #465FFF;
+  --sidebar-primary-foreground:     #FFFFFF;
+  --sidebar-accent:                 #F2F4F7;   /* gray.100 hover */
+  --sidebar-accent-foreground:      #1D2939;
+  --sidebar-border:                 #E4E7EC;
+  --sidebar-ring:                   #465FFF;
+  --sidebar-muted:                  #98A2B3;   /* gray.400 section labels */
+
+  --radius:                 12px;      /* radius.md */
+
+  /* ── Legacy aliases — still read by a few components ───────────────────── */
+  --bg-app:        var(--background);
+  --bg-rail:       var(--sidebar);
+  --bg-soft:       var(--secondary);
+  --bg-card:       var(--card);
+  --bg-hover:      rgba(70,95,255,0.05);
+  --bg-active:     rgba(70,95,255,0.10);
+  --bg-press:      rgba(70,95,255,0.14);
+
+  --border-soft:   #F2F4F7;
+  --border-strong: #D0D5DD;
+
+  --ink:           var(--foreground);
+  --ink-2:         var(--secondary-foreground);
+  --ink-muted:     var(--muted-foreground);
+  --faint:         #969CA5;
+
+  --brand:         var(--primary);
+  --brand-hover:   #3641F5;
+  --brand-deep:    #2A31D8;
+  --brand-soft:    #B3C0FF;
+  --brand-wash:    var(--accent);
+
+  --moss:          var(--chart-2);
+  --teal:          var(--chart-3);
+  --saffron:       var(--chart-4);
+  --rust:          var(--destructive);
+  --plum:          var(--chart-5);
+
+  --r-sm:          8px;
+  --r-md:          var(--radius);
+  --r-lg:          16px;
+
+  /* Elevation — NeginDS styles/elevation, two layers each. */
+  --shadow-xs:     0 1px 2px rgba(51,58,71,.08), 0 -1px 4px rgba(51,58,71,.04);
+  --shadow-sm:     0 2px 4px rgba(51,58,71,.10), 0 -2px 10px rgba(51,58,71,.05);
+  --shadow-md:     0 4px 8px rgba(51,58,71,.12), 0 -4px 20px rgba(51,58,71,.06);
+  --shadow-lg:     0 6px 12px rgba(51,58,71,.14), 0 -6px 24px rgba(51,58,71,.08);
+  --shadow-xl:     0 10px 24px rgba(51,58,71,.16), 0 -10px 40px rgba(51,58,71,.10);
+
+  --dur-fast:      110ms;
+  --dur-base:      180ms;
+  --dur-slow:      320ms;
+  --ease:          cubic-bezier(0.16,1,0.3,1);
+  --ease-out:      cubic-bezier(0.22,1,0.36,1);
+
+  --font-ui:       'Roboto Variable', 'Roboto', 'B Yekan Plus', 'Vazirmatn', system-ui, sans-serif;
+  --font-code:     var(--font-ui);
+
+  --skeleton-a:    #EEEFF1;
+  --skeleton-b:    #F6F7F8;
+
+  /* The deep blue of the login, profile cover and landing bands. */
+  --blueprint:     #00338F;
+}
+
+.dark {
+  --background:             #0B111C;
+  --foreground:             #E4E5E7;
+  --card:                   #121A27;
+  --card-foreground:        #E4E5E7;
+  --popover:                #121A27;
+  --popover-foreground:     #E4E5E7;
+  --primary:                #5D73FF;
+  --primary-foreground:     #FFFFFF;
+  --secondary:              #1A2331;
+  --secondary-foreground:   #B8BBC1;
+  --muted:                  #172030;
+  --muted-foreground:       #969CA5;
+  --accent:                 #1B2546;
+  --accent-foreground:      #A6B4FF;
+  --destructive:            #F97066;
+  --destructive-foreground: #FFFFFF;
+  --border:                 #222C3B;
+  --input:                  #333D4C;
+  --ring:                   #5D73FF;
+
+  --chart-1:                #5D73FF;
+  --chart-2:                #61CD85;
+  --chart-3:                #32BEFC;
+  --chart-4:                #FFC000;
+  --chart-5:                #BF6CE3;
+
+  --success:                #61CD85;
+  --success-subtle:         rgba(57,182,99,.14);
+  --success-text:           #7AD598;
+  --warning:                #FFC000;
+  --warning-subtle:         rgba(239,168,0,.14);
+  --warning-text:           #FFD668;
+  --danger:                 #F15E65;
+  --danger-subtle:          rgba(220,19,29,.16);
+  --danger-text:            #F47B81;
+  --info:                   #32BEFC;
+  --info-subtle:            rgba(3,164,236,.14);
+  --info-text:              #71D2FD;
+  --orange:                 #FFA130;
+  --orange-subtle:          rgba(239,130,0,.14);
+  --orange-text:            #FFBE70;
+  --purple:                 #BF6CE3;
+  --purple-subtle:          rgba(152,38,201,.18);
+  --purple-text:            #CB87E8;
+
+  --border-hover:           #3C4350;
+  --subtle-foreground:      #757C89;
+
+  --sidebar:                        #101826;
+  --sidebar-foreground:             #98A2B3;
+  --sidebar-primary:                #5D73FF;
+  --sidebar-accent:                 #1A2331;
+  --sidebar-accent-foreground:      #F2F4F7;
+  --sidebar-border:                 #222C3B;
+  --sidebar-muted:                  #667085;
+
+  --bg-hover:      rgba(93,115,255,0.08);
+  --bg-active:     rgba(93,115,255,0.14);
+  --bg-press:      rgba(93,115,255,0.20);
+  --border-soft:   #1A2331;
+  --border-strong: #3C4350;
+  --faint:         #757C89;
+  --brand-hover:   #7D8FFF;
+  --brand-soft:    #2A3566;
+
+  --shadow-xs:     0 1px 2px rgba(0,0,0,.35);
+  --shadow-sm:     0 2px 4px rgba(0,0,0,.4);
+  --shadow-md:     0 4px 12px rgba(0,0,0,.5);
+  --shadow-lg:     0 8px 24px rgba(0,0,0,.6);
+  --shadow-xl:     0 16px 40px rgba(0,0,0,.7);
+
+  --skeleton-a:    #172030;
+  --skeleton-b:    #1F2A3B;
+}
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: 'Roboto Variable', 'Roboto', 'B Yekan Plus', 'Vazirmatn', system-ui, sans-serif;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+
+  --color-success: var(--success);
+  --color-success-subtle: var(--success-subtle);
+  --color-success-text: var(--success-text);
+  --color-warning: var(--warning);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-warning-text: var(--warning-text);
+  --color-danger: var(--danger);
+  --color-danger-subtle: var(--danger-subtle);
+  --color-danger-text: var(--danger-text);
+  --color-info: var(--info);
+  --color-info-subtle: var(--info-subtle);
+  --color-info-text: var(--info-text);
+  --color-orange: var(--orange);
+  --color-orange-subtle: var(--orange-subtle);
+  --color-orange-text: var(--orange-text);
+  --color-purple: var(--purple);
+  --color-purple-subtle: var(--purple-subtle);
+  --color-purple-text: var(--purple-text);
+  --color-subtle-foreground: var(--subtle-foreground);
+  --color-blueprint: var(--blueprint);
+
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-muted: var(--sidebar-muted);
+
+  /* NeginDS radius scale: xs 4 · sm 8 · md 12 · lg 16 · xl 20. */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 20px;
+  --radius-4xl: 24px;
+
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --shadow-xl: var(--shadow-xl);
+}
+
+/* ── Base ──────────────────────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  font-family: var(--font-ui);
+  background: var(--bg-app);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  transition: background var(--dur-base), color var(--dur-base);
+}
+
+/* Admin pages own their scrolling; the landing scrolls the document. */
+body.admin-layout { overflow: hidden; height: 100%; }
+
+/* These MUST stay inside @layer base. Unlayered declarations outrank every
+   layered one no matter the specificity, and Tailwind v4 emits all utilities
+   into @layer utilities — so an unlayered `button { border: none; padding: 0 }`
+   silently beat `border-b`, `px-3.5`, `py-4`, `bg-primary` and every other
+   utility on every <button> in the app. Layered, they are overridable resets. */
+@layer base {
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { background: none; border: none; cursor: pointer; padding: 0; }
+  a { color: inherit; text-decoration: none; }
+  textarea { resize: vertical; }
+}
+
+/* Digits in data columns must line up; proportional figures make tables ragged. */
+table, .tabular, input[type="number"] { font-variant-numeric: tabular-nums; }
+
+/* Drawing numbers, item codes, file paths — left-to-right, evenly spaced digits.
+   Never `font-feature-settings: 'ss01'` here: in Vazirmatn that stylistic set
+   draws 0–9 as Persian digits, and a drawing number is 34-04-01 everywhere.
+   A test reads this file for it. */
+.code {
+  font-family: var(--font-code);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
+}
+
+::selection { background: var(--accent); color: var(--brand-deep); }
+
+/* ── Focus — blue is for focus, among the three things it is for. ─────────── */
+:focus { outline: none; }
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* ── Scrollbars ────────────────────────────────────────────────────────────── */
+:root { --scrollbar-size: 10px; }
+::-webkit-scrollbar { width: var(--scrollbar-size); height: var(--scrollbar-size); }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--border-strong); background-clip: content-box; }
+* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.scrollport { scrollbar-gutter: stable; }
+
+/* The main menu's scrollbar follows its surface. */
+[data-sidebar="sidebar"] * { scrollbar-color: var(--sidebar-border) transparent; }
+
+/* ── Animation ─────────────────────────────────────────────────────────────── */
+@keyframes fade-up   { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes fade-in   { from { opacity: 0; } to { opacity: 1; } }
+@keyframes spin      { to { transform: rotate(360deg); } }
+@keyframes shimmer   { to { background-position-x: -200%; } }
+@keyframes pop-in    { from { opacity: 0; transform: scale(.96) translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes pulse-dot { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+.fade-up { animation: fade-up var(--dur-slow) var(--ease) both; }
+.fade-in { animation: fade-in var(--dur-base) var(--ease) both; }
+.spin    { animation: spin 900ms linear infinite; }
+.pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
+
+.stagger > * { animation: fade-up var(--dur-base) var(--ease) both; }
+.stagger > *:nth-child(1) { animation-delay: 0ms }
+.stagger > *:nth-child(2) { animation-delay: 22ms }
+.stagger > *:nth-child(3) { animation-delay: 44ms }
+.stagger > *:nth-child(4) { animation-delay: 66ms }
+.stagger > *:nth-child(5) { animation-delay: 88ms }
+.stagger > *:nth-child(6) { animation-delay: 110ms }
+.stagger > *:nth-child(7) { animation-delay: 132ms }
+.stagger > *:nth-child(8) { animation-delay: 154ms }
+.stagger > *:nth-child(n+9) { animation-delay: 170ms }
+
+.skeleton {
+  background: linear-gradient(90deg, var(--skeleton-a) 25%, var(--skeleton-b) 37%, var(--skeleton-a) 63%);
+  background-size: 200% 100%;
+  animation: shimmer 1.3s linear infinite;
+  border-radius: var(--r-sm);
+}
+
+/* ── Interaction affordances ───────────────────────────────────────────────── */
+.row-hover { transition: background var(--dur-fast) linear; }
+.row-hover:hover { background: var(--bg-hover); }
+
+.pressable { transition: transform var(--dur-fast) var(--ease-out), background var(--dur-fast) linear; }
+.pressable:active:not(:disabled) { transform: scale(.975); }
+
+/* A blueprint grid on the deep blue bands: login, profile cover, landing. */
+.blueprint-grid {
+  background-color: var(--blueprint);
+  background-image:
+    linear-gradient(rgba(255,255,255,.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.07) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Landing page — the few rules a utility cannot express: a scroll observer
+   toggles .reveal/.in, and two keyframes are referenced from inline styles.
+   ═══════════════════════════════════════════════════════════════════════════ */
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+.reveal { opacity: 0; transform: translateY(22px); }
+.reveal.in {
+  opacity: 1;
+  transform: none;
+  transition: opacity .7s var(--ease), transform .7s var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .reveal, .reveal.in {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+}
+
+.lift {
+  transition: transform .35s var(--ease), border-color .35s var(--ease),
+    box-shadow .35s var(--ease);
+}
+.lift:hover {
+  transform: translateY(-3px);
+  border-color: var(--primary) !important;
+  box-shadow: var(--shadow-lg);
+}
+
+.nav-links { scrollbar-width: none; -ms-overflow-style: none; }
+.nav-links::-webkit-scrollbar { display: none; }
+
+@keyframes landing-rise { from { transform: translateY(105%); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  @keyframes landing-rise { from { transform: none; } to { transform: none; } }
+}
+
+/* The scan line sweeping the hero's drawing. */
+@keyframes landing-scan {
+  0%   { top: 8%; opacity: 0; }
+  10%  { opacity: 1; }
+  90%  { opacity: 1; }
+  100% { top: 92%; opacity: 0; }
+}

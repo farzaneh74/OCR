@@ -1,0 +1,12 @@
+# ── MOCK model server ────────────────────────────────────────────────────────
+# Pinned to the same versions the application uses (requirements.txt), so a
+# response the mock produces is serialised by the same FastAPI/pydantic the real
+# services and the backend run — the point of a wire-compatible stand-in is that
+# nothing about the wire differs.
+#
+# Nothing else belongs here. No torch, no transformers, no ultralytics: this
+# image exists precisely so that a machine without a GPU can run the stack, and
+# it must stay small enough to build on one.
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+pydantic==2.10.3

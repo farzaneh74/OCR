@@ -1,0 +1,383 @@
+# دستیار هوشمند نقشه‌خوانی — full stack.
+#
+# Everything runs inside the plant network. The only images that need pulling
+# are the base ones, and every model weight is either baked into an image at
+# build time or mounted from ./models — see scripts/download-models.sh.
+#
+# ┌───────────── GPU NOTE — read before first start ──────────────────────────┐
+# │ Four services want a GPU: vLLM (the structuring model), llama.cpp (OCR),  │
+# │ the embedding model and the YOLO detector. As written they all see every  │
+# │ GPU. Nothing else does — api, worker and ingest-worker are CPU-only.      │
+# │                                                                          │
+# │ Qwen3.6-35B-A3B-FP8 is ~35 GB of weights before any KV cache. On a single │
+# │ 32 GB card it will NOT load. If that is your hardware, change vllm to:    │
+# │     --tensor-parallel-size 2                                             │
+# │ and pin the smaller services to the other cards with device_ids, e.g.    │
+# │     device_ids: ['2']   # llama.cpp                                       │
+# │     device_ids: ['3']   # embedding + detector                            │
+# │ On one 80 GB card (H100/A100) the defaults below are fine as they are.    │
+# │                                                                          │
+# │ TWO RTX 5090s (32 GB each) — this deployment's target:                   │
+# │  · vLLM must span both cards to hold the 35 GB model:                    │
+# │        --tensor-parallel-size 2                                          │
+# │    That puts vLLM on BOTH 5090s, so there is no third card to hand OCR,  │
+# │    embedding or detector — they co-reside with vLLM on the same two.     │
+# │  · Leave them room: lower vLLM so it does not claim the whole card, e.g. │
+# │        --gpu-memory-utilization 0.6                                      │
+# │    (~17.5 GB weights/card at TP2, so 0.6 keeps the rest for KV + OCR +   │
+# │    embeddings + detector). Watch `nvidia-smi` and raise/lower to fit.    │
+# │  · llama.cpp (OCR), embedding and detector keep `count: all` (both cards)│
+# │    — do NOT pin them off vLLM's cards here, there are none spare.        │
+# │  · guide §4.1 `--parallel`/`--ctx-size` on llama (see its command block) │
+# │    is optional on 2×5090 and memory-bound: the extra KV cache competes   │
+# │    with vLLM. Enable only if `nvidia-smi` shows headroom after vLLM is   │
+# │    up; otherwise the app-side parallel OCR still queues correctly.       │
+# └──────────────────────────────────────────────────────────────────────────┘
+
+name: naghshekhani
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+services:
+  # ── Data ──────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DBNAME:-naghshekhani}
+      POSTGRES_USER: ${PG_USER:-admin}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-admin}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-admin} -d ${PG_DBNAME:-naghshekhani}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # An 800k-document import is write-heavy; the defaults are sized for a laptop.
+    command: >
+      postgres -c max_connections=300
+               -c shared_buffers=1GB
+               -c work_mem=32MB
+               -c maintenance_work_mem=512MB
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redisdata:/data
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    volumes:
+      - miniodata:/data
+    # No published ports. Scans are served through the authenticated API, so
+    # object storage has no reason to be reachable from any browser. Bind the
+    # console to localhost only if an operator needs it:
+    #   ports: ["127.0.0.1:9001:9001"]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  neo4j:
+    image: neo4j:5-community
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-admin1234}
+      NEO4J_server_memory_heap_max__size: 2G
+      NEO4J_server_memory_pagecache_size: 1G
+    volumes:
+      - neo4jdata:/data
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: unless-stopped
+    volumes:
+      - qdrantdata:/qdrant/storage
+    ports:
+      - "127.0.0.1:6333:6333"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  # ── Models ────────────────────────────────────────────────────────────────
+  # OCR: dots.mocr on llama.cpp. Weights come from ./models/ocr — run
+  # scripts/download-models.sh once on a machine with internet access.
+  llama:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    restart: unless-stopped
+    ports:
+      # Loopback only, like postgres/neo4j/qdrant. Nothing needs this reachable
+      # from the plant LAN — the pipeline dials it by service name over the
+      # compose network — and it has no authentication (OCR_API_KEY=not-needed),
+      # so publishing it on 0.0.0.0 offered free inference to anyone on the
+      # network, on the same GPU the import is competing for.
+      - "127.0.0.1:8000:8080"
+    volumes:
+      - ./models/ocr:/models:ro
+    command: >
+      --model /models/dotsmocr-1.8b-bf16.gguf
+      --mmproj /models/mmproj-dotsmocr-bf16.gguf
+      --alias model
+      --host 0.0.0.0
+      --port 8080
+    # ── Performance (guide §4.1) — parallel OCR slots ─────────────────────────
+    # The pipeline now fires the title-block, title-neighbour band and text-line
+    # OCR calls for one sheet CONCURRENTLY (PIPELINE_PARALLEL_OCR, OCR_PARALLEL).
+    # With the single slot below those requests still SERIALISE inside llama.cpp
+    # — they queue harmlessly, so the app is correct either way, but the wall
+    # -clock gain only appears once llama.cpp can serve more than one at a time.
+    # To unlock it, confirm free GPU memory after vLLM is up (on 2×5090 vLLM
+    # spans both cards — see the GPU NOTE at the top) and replace the `command:`
+    # above with the block below. --parallel N splits the
+    # KV cache into N slots, so --ctx-size must be N × per-call context: OCR uses
+    # ~32k tokens/call (OCR_CTX_TOKENS), hence 4 × 32768 = 131072 for 4 slots.
+    # Keep OCR_PARALLEL (backend/.env) ≤ --parallel. Verify it boots and that
+    # nvidia-smi shows the KV cache fits in 32 GB before relying on it — do NOT
+    # enable blind, a too-large --ctx-size makes llama.cpp fail to start.
+    #   command: >
+    #     --model /models/dotsmocr-1.8b-bf16.gguf
+    #     --mmproj /models/mmproj-dotsmocr-bf16.gguf
+    #     --alias model
+    #     --host 0.0.0.0
+    #     --port 8080
+    #     --parallel 4
+    #     --ctx-size 131072
+    #     --cont-batching
+    <<: *gpu
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+
+  # Structuring LLM. --max-model-len is 32768 rather than the model's full
+  # 262144: the longest prompt this pipeline builds is a title-block crop plus
+  # its OCR JSON, and reserving eight times the KV cache we can use would cost
+  # GPU memory the OCR and embedding services need.
+  vllm:
+    image: vllm/vllm-openai:latest
+    restart: unless-stopped
+    ports:
+      # Loopback only — see the note on `llama` above. This one serves a 35B
+      # model and accepts arbitrary base64 images.
+      - "127.0.0.1:8001:8000"
+    volumes:
+      # A path, not a HF cache. download-models.sh uses `--local-dir`, which
+      # writes the files flat rather than in the `hub/models--.../snapshots/
+      # <sha>` tree an offline lookup by repo id needs -- so mounting this at
+      # `/root/.cache/huggingface` and passing `--model Qwen/...` never
+      # resolved, and HF_HUB_OFFLINE=1 left no fallback. The directory name
+      # under ./models/vllm must match the path in `command` below.
+      - ./models/vllm:/models:ro
+    environment:
+      HF_HUB_OFFLINE: "1"
+    command: >
+      --model /models
+      --served-model-name Arash-LLM
+      --port 8000
+      # On 2×RTX 5090 the 35 GB model needs both cards — replace the two lines
+      # below with `--tensor-parallel-size 2` and `--gpu-memory-utilization 0.6`
+      # (0.6 leaves room for the co-resident OCR/embedding/detector; see the top
+      # GPU NOTE). Keep TP=1 only on a single 80 GB card.
+      --tensor-parallel-size 1
+      --max-model-len 32768
+      --gpu-memory-utilization 0.85
+      --reasoning-parser qwen3
+      --enable-auto-tool-choice
+      --tool-call-parser qwen3_coder
+    ipc: host
+    <<: *gpu
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 30
+      start_period: 600s
+
+  # Embedding model. Runs standalone and speaks /v1/embeddings; the application
+  # only ever talks to it over HTTP. Weights are baked into the image at build.
+  embedding:
+    build:
+      context: ../embedding
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8002:8000"
+    <<: *gpu
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 180s
+
+  # YOLO region detection. Runs standalone and speaks /v1/detect; the
+  # application only ever talks to it over HTTP, which is what keeps torch and
+  # ultralytics out of the api/worker image.
+  #
+  # Unlike `embedding`, the weights are NOT baked into the image: best-26s.pt is
+  # your own trained checkpoint, so ./models is mounted read-only and the
+  # checkpoint versions independently of the code.
+  detector:
+    build:
+      context: ../detector
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8003:8000"
+    volumes:
+      - ./models:/models:ro
+    environment:
+      DETECTOR_MODEL_PATH: /models/best-26s.pt
+    <<: *gpu
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      # Loading a .pt is seconds, not the ten minutes vLLM needs — but long
+      # enough that the worker must not start against it too early.
+      start_period: 60s
+
+  # ── Application ───────────────────────────────────────────────────────────
+  api:
+    build: ../backend
+    restart: unless-stopped
+    command: ["api"]
+    env_file: .env
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio:    { condition: service_started }
+      redis:    { condition: service_started }
+      qdrant:   { condition: service_started }
+    volumes:
+      # The archive, same read-only bind the workers get. `api` had the
+      # INGEST_ROOT env var but not the mount, and the two endpoints that
+      # read the filesystem live here, not in a worker: GET /ingest/browse
+      # lists the directory, so with no mount it 404'd on every request and
+      # the folder picker reported the archive as unreachable. POST
+      # /ingest/folder resolves the path through it before queueing the scan.
+      - ${ARCHIVE_PATH:-./archive}:/data/archive:ro
+    ports:
+      - "8080:8080"
+    healthcheck:
+      # Python, not curl: the image has no apt layer any more, so curl is not
+      # in it. The interpreter can make the same request.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build: ../backend
+    restart: unless-stopped
+    command: ["worker"]
+    env_file: .env
+    depends_on:
+      api:   { condition: service_started }
+      # Starting before the model servers are up would just burn through the
+      # queue raising connection errors.
+      llama: { condition: service_healthy }
+      vllm:  { condition: service_healthy }
+      # Every sync_vector calls this one, but nothing used to depend on it, so
+      # `docker compose up -d worker` (or any selective bring-up) left it out
+      # of the network entirely and each embedding failed DNS resolution with
+      # "Name or service not known".
+      embedding: { condition: service_healthy }
+      # Detection is the first thing every sheet does, so a worker that starts
+      # ahead of this one fails on stage 1 and requeues everything it touches.
+      detector:  { condition: service_healthy }
+    volumes:
+      - ${ARCHIVE_PATH:-./archive}:/data/archive:ro
+      # No ./models mount any more: the YOLO checkpoint is loaded by the
+      # `detector` container, which is the only process that needs it.
+    deploy:
+      # No GPU reservation. This container used to need one because YOLO region
+      # detection ran in-process inside it — and when the reservation was
+      # missing ultralytics silently selected CPU, turning ~50 ms per sheet into
+      # tens of seconds with every health check still green. Detection is an
+      # HTTP call now, so the worker is CPU-only and that failure mode is gone.
+      #
+      # Scale to the number of model-server slots you can keep fed:
+      #   docker compose up -d --scale worker=4
+      replicas: 1
+
+  # The Neo4j and Qdrant mirror syncs. Split out of `worker`, which used to
+  # consume `pipeline,graph` in one process: with prefetch 1 and concurrency 1,
+  # each sync waited behind a sheet that takes minutes, so both projections ran
+  # minutes behind PostgreSQL for no reason at all. Every sheet produces two of
+  # these, so they are twice as numerous as the sheets and individually
+  # thousands of times faster.
+  #
+  # No model server dependency and no archive mount: this reads the database and
+  # writes the two mirrors, nothing else.
+  graph-worker:
+    build: ../backend
+    restart: unless-stopped
+    command: ["graph-worker"]
+    env_file: .env
+    depends_on:
+      api: { condition: service_started }
+    deploy:
+      replicas: 1
+
+  ingest-worker:
+    build: ../backend
+    restart: unless-stopped
+    command: ["ingest-worker"]
+    env_file: .env
+    depends_on:
+      api: { condition: service_started }
+    volumes:
+      - ${ARCHIVE_PATH:-./archive}:/data/archive:ro
+
+  # `npm run preview` on :3000, reached only through nginx.
+  frontend:
+    build: ../frontend
+    restart: unless-stopped
+
+  # The panel's front door and the only port users reach: /api to the API,
+  # everything else to `frontend`. The config is a template filled from
+  # API_UPSTREAM / FRONTEND_UPSTREAM at start (nginx.conf), because in
+  # production the API is on another server. No depends_on api for the same
+  # reason: `up nginx` on the panel's server brings up nginx and frontend only.
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on:
+      - frontend
+    environment:
+      API_UPSTREAM: ${API_UPSTREAM:-http://api:8080}
+      FRONTEND_UPSTREAM: ${FRONTEND_UPSTREAM:-http://frontend:3000}
+    volumes:
+      - ./nginx.conf:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "3000:80"
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  neo4jdata:
+  qdrantdata:

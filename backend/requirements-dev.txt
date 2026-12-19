@@ -1,0 +1,12 @@
+# ── Test and development tooling ─────────────────────────────────────────────
+# Nothing here needs torch or a GPU, and neither does requirements.txt: every
+# model is a separate container now, and the suite replaces all three of the
+# pipeline's model calls with the fakes in tests/fakes/. There used to be a
+# third file, requirements-gpu.txt, carrying ultralytics and torch for the
+# in-process detector; its pins live in services/detector/requirements.txt.
+-r requirements.txt
+
+pytest==8.3.4
+pytest-cov==6.0.0
+pytest-asyncio==0.25.0
+freezegun==1.5.1

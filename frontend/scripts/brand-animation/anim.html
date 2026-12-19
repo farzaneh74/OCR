@@ -1,0 +1,384 @@
+<!doctype html>
+<meta charset="utf-8">
+<body style="margin:0;background:#00338F">
+<canvas id="c"></canvas>
+<script>
+/* The login / branding animation: a drawing is drawn, scanned, read, filed, linked.
+   draw(ctx, t) is a pure function of time, so every frame is reproducible. */
+const P = new URLSearchParams(location.search);
+const MODE = P.get('mode') || 'login';          // login (transparent later) | brand (opaque, grid, lockup)
+const S = +(P.get('scale') || 1.5);
+const STEP = +(P.get('step') || 0.07);          // seconds per frame
+const DUR = 8;
+const FONTS = P.get('fonts');
+const PICK = P.get('frames');                   // comma list of t for previews
+
+const BG = '#00338F', MINT = '#5EF2C8', INDIGO = '#465FFF';
+const W = 560, H = MODE === 'brand' ? 470 : 400, OY = MODE === 'brand' ? 70 : 0;
+
+const clamp = v => Math.max(0, Math.min(1, v));
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const eOut = p => 1 - Math.pow(1 - p, 3);
+const eIO = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+const ink = a => `rgba(255,255,255,${a})`;
+const mint = a => `rgba(94,242,200,${a})`;
+
+/* ── partial primitives: p in 0..1 is how much of the stroke exists ──────── */
+function L(c, x1, y1, x2, y2, p) {
+  if (p <= 0) return;
+  c.beginPath(); c.moveTo(x1, y1); c.lineTo(x1 + (x2 - x1) * p, y1 + (y2 - y1) * p); c.stroke();
+}
+function poly(c, pts, p, close) {
+  if (p <= 0) return;
+  if (close) pts = [...pts, pts[0]];
+  const segs = []; let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); segs.push(d); total += d;
+  }
+  let left = total * p;
+  c.beginPath(); c.moveTo(...pts[0]);
+  for (let i = 1; i < pts.length && left > 0; i++) {
+    const f = Math.min(1, left / segs[i - 1]);
+    c.lineTo(pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f);
+    left -= segs[i - 1];
+  }
+  c.stroke();
+}
+const R = (c, x, y, w, h, p) => poly(c, [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], p, true);
+function C(c, cx, cy, r, p) {
+  if (p <= 0) return;
+  c.beginPath(); c.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p); c.stroke();
+}
+function rr(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, w, h, r); }
+function txt(c, s, x, y, { size = 10, weight = 500, color = '#fff', align = 'right', dir = 'rtl', base = 'middle' } = {}) {
+  c.font = `${weight} ${size}px Vaz`; c.fillStyle = color; c.textAlign = align; c.direction = dir; c.textBaseline = base;
+  c.fillText(s, x, y);
+}
+
+/* ── the logo, from the SVG paths ───────────────────────────────────────── */
+const SHEET = new Path2D('M5.8 8H23.4L27 11.6V23.2A.8 .8 0 0 1 26.2 24H5.8A.8 .8 0 0 1 5 23.2V8.8A.8 .8 0 0 1 5.8 8Z');
+function logo(c, x, y, size) {
+  c.save(); c.translate(x, y); c.scale(size / 32, size / 32);
+  const g = c.createLinearGradient(0, 0, 32, 32); g.addColorStop(0, '#6B7CFF'); g.addColorStop(1, '#3641F5');
+  rr(c, 0, 0, 32, 32, 8); c.fillStyle = g; c.fill();
+  c.fillStyle = '#fff'; c.fill(SHEET);
+  c.save(); c.clip(SHEET);
+  const b = c.createLinearGradient(0, 8, 0, 14.4); b.addColorStop(0, mint(0)); b.addColorStop(1, mint(.42));
+  c.fillStyle = b; c.fillRect(5, 8, 22, 6.4); c.restore();
+  c.fillStyle = '#C9D0FF'; c.fill(new Path2D('M23.4 8V11.6H27Z'));
+  c.strokeStyle = '#B8C2FF'; c.lineWidth = .9; c.stroke(new Path2D('M7 10H22.6M7 10V22H25V13'));
+  c.strokeStyle = INDIGO; c.lineWidth = 1.4; c.beginPath(); c.arc(11.6, 18, 2.3, 0, 7); c.stroke();
+  c.fillStyle = INDIGO; c.fillRect(17.8, 17.4, 7.2, 4.6);
+  c.strokeStyle = MINT; c.lineWidth = 1.7; c.lineCap = 'round'; c.beginPath(); c.moveTo(3, 14.4); c.lineTo(29, 14.4); c.stroke();
+  c.restore();
+}
+
+/* ── geometry of the sheet ──────────────────────────────────────────────── */
+const sh = { x: 150, y: 28, w: 384, h: 272 };
+const fr = { x: 159, y: 37, w: 366, h: 254 };
+const tb = { x: 389, y: 233, w: 136, h: 58 };          // title block
+const rv = { x: 389, y: 193, w: 136, h: 32 };          // revision table
+const bm = { x: 389, y: 47, w: 136, h: 84 };           // bill of material
+const fl = { x: 222, y: 142 };                          // flange centre
+const BALLOONS = [
+  { from: [251, 113], at: [282, 70], n: '1' },
+  { from: [360, 120], at: [372, 74], n: '2' },
+  { from: [322, 194], at: [300, 240], n: '3' },
+];
+
+function drawSheet(c, t) {
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  const k = (a, b) => eIO(seg(t, a, b));
+  // sheet and frame
+  c.strokeStyle = ink(.75); c.lineWidth = 1.4; R(c, sh.x, sh.y, sh.w, sh.h, k(0, .5));
+  c.strokeStyle = ink(.45); c.lineWidth = .9; R(c, fr.x, fr.y, fr.w, fr.h, k(.1, .55));
+  // zone ticks on the frame
+  c.strokeStyle = ink(.35);
+  for (let i = 1; i < 6; i++) { const x = fr.x + fr.w * i / 6; L(c, x, sh.y, x, fr.y, k(.4 + i * .03, .6 + i * .03)); }
+  // flange front view
+  c.strokeStyle = ink(.8); c.lineWidth = 1.3;
+  C(c, fl.x, fl.y, 52, k(.25, .75)); C(c, fl.x, fl.y, 24, k(.35, .8));
+  c.strokeStyle = ink(.4); c.lineWidth = .8; c.setLineDash([2, 3]); C(c, fl.x, fl.y, 39, k(.4, .85)); c.setLineDash([]);
+  c.strokeStyle = ink(.75); c.lineWidth = 1.1;
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4 + Math.PI / 8;
+    C(c, fl.x + 39 * Math.cos(a), fl.y + 39 * Math.sin(a), 4.2, k(.5 + i * .03, .7 + i * .03));
+  }
+  // centre lines (chain)
+  c.strokeStyle = ink(.45); c.lineWidth = .8; c.setLineDash([9, 3, 2, 3]);
+  L(c, 162, fl.y, 292, fl.y, k(.3, .7)); L(c, fl.x, 82, fl.x, 204, k(.3, .7)); L(c, 296, fl.y, 386, fl.y, k(.45, .8));
+  c.setLineDash([]);
+  // side view: flange + pipe, hidden lines
+  c.strokeStyle = ink(.8); c.lineWidth = 1.3;
+  R(c, 305, 90, 30, 104, k(.35, .8)); R(c, 335, 118, 42, 48, k(.45, .85));
+  c.strokeStyle = ink(.4); c.lineWidth = .8; c.setLineDash([4, 3]);
+  L(c, 305, 128, 377, 128, k(.55, .9)); L(c, 305, 156, 377, 156, k(.55, .9)); c.setLineDash([]);
+  // dimension under the front view
+  c.strokeStyle = ink(.5); c.lineWidth = .8;
+  L(c, 170, 150, 170, 220, k(.65, .9)); L(c, 274, 150, 274, 220, k(.65, .9));
+  L(c, 170, 214, 274, 214, k(.7, .95));
+  const ar = seg(t, .85, 1);
+  if (ar > 0) {
+    c.fillStyle = ink(.6 * ar);
+    c.beginPath(); c.moveTo(170, 214); c.lineTo(176, 211.5); c.lineTo(176, 216.5); c.fill();
+    c.beginPath(); c.moveTo(274, 214); c.lineTo(268, 211.5); c.lineTo(268, 216.5); c.fill();
+    txt(c, 'Ø104', 222, 207, { size: 8.5, color: ink(.7 * ar), align: 'center', dir: 'ltr' });
+  }
+  // balloons: item numbers
+  BALLOONS.forEach((b, i) => {
+    const p = k(.7 + i * .05, .95 + i * .05);
+    c.strokeStyle = ink(.6); c.lineWidth = .8;
+    const dx = b.at[0] - b.from[0], dy = b.at[1] - b.from[1], d = Math.hypot(dx, dy);
+    L(c, b.from[0], b.from[1], b.at[0] - dx / d * 8, b.at[1] - dy / d * 8, p);
+    c.lineWidth = 1; C(c, b.at[0], b.at[1], 8, seg(p, .5, 1));
+    if (p > .8) txt(c, b.n, b.at[0], b.at[1] + .5, { size: 8.5, weight: 700, color: ink(.85 * seg(p, .8, 1)), align: 'center', dir: 'ltr' });
+  });
+  // bill of material
+  c.strokeStyle = ink(.6); c.lineWidth = 1; R(c, bm.x, bm.y, bm.w, bm.h, k(.45, .9));
+  c.strokeStyle = ink(.35); c.lineWidth = .8;
+  L(c, bm.x, bm.y + 15, bm.x + bm.w, bm.y + 15, k(.55, .9));
+  for (let r = 1; r < 4; r++) L(c, bm.x, bm.y + 15 + r * 17.25, bm.x + bm.w, bm.y + 15 + r * 17.25, k(.6 + r * .04, .95));
+  L(c, bm.x + 22, bm.y, bm.x + 22, bm.y + bm.h, k(.65, .95)); L(c, bm.x + 100, bm.y, bm.x + 100, bm.y + bm.h, k(.65, .95));
+  // revision table
+  c.strokeStyle = ink(.6); c.lineWidth = 1; R(c, rv.x, rv.y, rv.w, rv.h, k(.55, .95));
+  c.strokeStyle = ink(.35); c.lineWidth = .8;
+  L(c, rv.x, rv.y + 14, rv.x + rv.w, rv.y + 14, k(.65, 1)); L(c, rv.x + 24, rv.y, rv.x + 24, rv.y + rv.h, k(.65, 1));
+  L(c, rv.x + 98, rv.y, rv.x + 98, rv.y + rv.h, k(.65, 1));
+  // title block
+  c.strokeStyle = ink(.8); c.lineWidth = 1.2; R(c, tb.x, tb.y, tb.w, tb.h, k(.6, 1.05));
+  c.strokeStyle = ink(.45); c.lineWidth = .8;
+  L(c, tb.x, tb.y + 20, tb.x + tb.w, tb.y + 20, k(.7, 1.05)); L(c, tb.x, tb.y + 39, tb.x + tb.w, tb.y + 39, k(.72, 1.05));
+  L(c, tb.x + 52, tb.y + 20, tb.x + 52, tb.y + tb.h, k(.75, 1.05)); L(c, tb.x + 96, tb.y + 39, tb.x + 96, tb.y + tb.h, k(.78, 1.05));
+  // "text" in the tables: short bars, then the real number in the title block
+  const tx = seg(t, .85, 1.15);
+  if (tx > 0) {
+    c.fillStyle = ink(.32 * tx);
+    for (let r = 0; r < 4; r++) {
+      const y = bm.y + 15 + r * 17.25 + 7.5;
+      c.fillRect(bm.x + 7, y, 9, 2); c.fillRect(bm.x + 28, y, 50 + (r * 13) % 22, 2); c.fillRect(bm.x + 106, y, 20, 2);
+    }
+    c.fillRect(bm.x + 28, bm.y + 6.5, 40, 2.2);
+    c.fillRect(rv.x + 8, rv.y + 21, 8, 2); c.fillRect(rv.x + 30, rv.y + 21, 56, 2); c.fillRect(rv.x + 104, rv.y + 21, 24, 2);
+    c.fillRect(tb.x + 6, tb.y + 28.5, 40, 2); c.fillRect(tb.x + 58, tb.y + 28.5, 70, 2);
+    c.fillRect(tb.x + 6, tb.y + 47, 38, 2); c.fillRect(tb.x + 58, tb.y + 47, 32, 2); c.fillRect(tb.x + 102, tb.y + 47, 26, 2);
+    txt(c, '34-04-01-M-U4-501', tb.x + 7, tb.y + 10.5, { size: 9.5, weight: 700, color: ink(.85 * tx), align: 'left', dir: 'ltr' });
+    txt(c, 'B', tb.x + 118, tb.y + 52, { size: 8.5, weight: 700, color: ink(.85 * tx), align: 'center', dir: 'ltr' });
+  }
+}
+
+function drawScan(c, t) {
+  const p = seg(t, 1.15, 2.55);
+  if (p <= 0 || t > 2.75) return;
+  const fade = 1 - seg(t, 2.55, 2.75);
+  const y = sh.y - 8 + (sh.h + 16) * eIO(p);
+  const g = c.createLinearGradient(0, y - 42, 0, y);
+  g.addColorStop(0, mint(0)); g.addColorStop(1, mint(.26 * fade));
+  c.fillStyle = g; c.fillRect(sh.x - 12, y - 42, sh.w + 24, 42);
+  c.strokeStyle = mint(fade); c.lineWidth = 2.4; c.lineCap = 'round';
+  L(c, sh.x - 16, y, sh.x + sh.w + 16, y, 1);
+  c.strokeStyle = `rgba(255,255,255,${.85 * fade})`; c.lineWidth = .8; L(c, sh.x - 4, y, sh.x + sh.w + 4, y, 1);
+}
+
+function box(c, b, label, t0, t, labelAt) {
+  const p = eOut(seg(t, t0, t0 + .4));
+  if (p <= 0) return;
+  const pad = 4, grow = (1 - p) * 10;
+  const x = b.x - pad - grow, y = b.y - pad - grow, w = b.w + 2 * (pad + grow), h = b.h + 2 * (pad + grow);
+  c.fillStyle = mint(.12 * p); rr(c, x, y, w, h, 3); c.fill();
+  c.strokeStyle = mint(p); c.lineWidth = 1.8; c.lineCap = 'round';
+  const k = 10;
+  [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]].forEach(([px, py, sx, sy]) => {
+    c.beginPath(); c.moveTo(px + sx * k, py); c.lineTo(px, py); c.lineTo(px, py + sy * k); c.stroke();
+  });
+  const lp = seg(t, t0 + .2, t0 + .45);
+  if (lp > 0) {
+    c.font = '700 9.5px Vaz';
+    const tw = c.measureText(label).width + 14, ph = 16;
+    const lx = x + w - tw, ly = labelAt === 'below' ? y + h + 4 : y - ph - 4;
+    c.globalAlpha *= lp; rr(c, lx, ly, tw, ph, 8); c.fillStyle = MINT; c.fill();
+    txt(c, label, lx + tw - 7, ly + ph / 2 + .5, { size: 9.5, weight: 700, color: '#04352A' });
+    c.globalAlpha /= lp;
+  }
+}
+
+function drawDetections(c, t) {
+  box(c, tb, 'کادر عنوان', 2.55, t, 'below');
+  box(c, bm, 'فهرست مواد', 2.8, t, 'above');
+  box(c, rv, 'جدول بازنگری', 3.05, t, 'above');
+  BALLOONS.forEach((b, i) => {
+    const p = seg(t, 3.15 + i * .1, 3.65 + i * .1);
+    if (p <= 0) return;
+    c.strokeStyle = mint(1 - p); c.lineWidth = 1.5; c.beginPath(); c.arc(b.at[0], b.at[1], 8 + 9 * eOut(p), 0, 7); c.stroke();
+    c.strokeStyle = mint(Math.min(1, p * 3)); c.lineWidth = 1.4; c.beginPath(); c.arc(b.at[0], b.at[1], 8, 0, 7); c.stroke();
+  });
+}
+
+/* ── the record card ────────────────────────────────────────────────────── */
+const cd = { x: 12, y: 188, w: 234, h: 192 };
+const ROWS = [
+  { label: 'شماره نقشه', value: '34-04-01-M-U4-501', dir: 'ltr', t0: 3.95, t1: 4.55 },
+  { label: 'شرح', value: 'PIPING ARRANGEMENT', dir: 'ltr', t0: 4.4, t1: 5.0 },
+  { label: 'بازنگری', value: 'B', dir: 'ltr', t0: 4.9, t1: 5.05 },
+  { label: 'مراجع', value: '۳ نقشه‌ی مرتبط', dir: 'rtl', t0: 5.1, t1: 5.4 },
+];
+const curve = [[tb.x - 4, tb.y + 29], [330, tb.y + 29], [300, cd.y + 26], [cd.x + cd.w, cd.y + 26]];
+function bez(p) {
+  const [a, b, cc, d] = curve, u = 1 - p;
+  return [0, 1].map(i => u * u * u * a[i] + 3 * u * u * p * b[i] + 3 * u * p * p * cc[i] + p * p * p * d[i]);
+}
+
+function drawConnector(c, t) {
+  const p = eIO(seg(t, 3.5, 3.95));
+  if (p <= 0) return;
+  c.strokeStyle = mint(.85); c.lineWidth = 1.4; c.setLineDash([4, 4]);
+  c.beginPath(); c.moveTo(...curve[0]);
+  for (let i = 1; i <= 40 * p; i++) c.lineTo(...bez(i / 40));
+  c.stroke(); c.setLineDash([]);
+  c.fillStyle = MINT; c.beginPath(); c.arc(...curve[0], 3, 0, 7); c.fill();
+  // data flowing from the title block into the card while it is being filled
+  if (t > 3.9 && t < 5.5) {
+    for (let k = 0; k < 3; k++) {
+      const q = ((t - 3.9) * 1.6 + k / 3) % 1;
+      const a = Math.min(1, (5.5 - t) * 4);
+      c.fillStyle = mint(a); c.beginPath(); c.arc(...bez(q), 2.6, 0, 7); c.fill();
+    }
+  }
+}
+
+function drawCard(c, t) {
+  const p = eOut(seg(t, 3.5, 3.95));
+  if (p <= 0) return;
+  c.save(); c.globalAlpha *= p; c.translate(-24 * (1 - p), 0);
+  c.shadowColor = 'rgba(0,8,40,.45)'; c.shadowBlur = 26; c.shadowOffsetY = 10;
+  rr(c, cd.x, cd.y, cd.w, cd.h, 14); c.fillStyle = '#fff'; c.fill();
+  c.shadowColor = 'transparent';
+  // header
+  logo(c, cd.x + cd.w - 14 - 24, cd.y + 13, 24);
+  txt(c, 'رکورد نقشه', cd.x + cd.w - 46, cd.y + 25, { size: 12.5, weight: 700, color: '#1D2939' });
+  const done = seg(t, 5.5, 5.7);
+  c.font = '600 9.5px Vaz';
+  const label = done > 0 ? 'ثبت شد' : 'در حال خواندن…';
+  const pw = c.measureText(label).width + (done > 0 ? 28 : 16), px = cd.x + 14, py = cd.y + 17;
+  rr(c, px, py, pw, 17, 8.5); c.fillStyle = done > 0 ? '#ECFDF3' : '#ECF3FF'; c.fill();
+  if (done > 0) {
+    c.strokeStyle = '#039855'; c.lineWidth = 1.6; c.lineCap = 'round'; c.lineJoin = 'round';
+    poly(c, [[px + 8, py + 8.8], [px + 11, py + 11.6], [px + 16.5, py + 5.8]], eOut(done), false);
+  }
+  txt(c, label, px + pw - 8, py + 9, { size: 9.5, weight: 600, color: done > 0 ? '#039855' : INDIGO });
+  c.fillStyle = '#EEF0F4'; c.fillRect(cd.x + 14, cd.y + 46, cd.w - 28, 1);
+  // rows
+  ROWS.forEach((r, i) => {
+    const y = cd.y + 66 + i * 30;
+    const a = seg(t, r.t0 - .15, r.t0 + .05);
+    if (a <= 0) {
+      c.fillStyle = '#F2F4F7'; rr(c, cd.x + 14, y - 4, 70 + i * 9, 8, 4); c.fill();
+      c.fillStyle = '#F2F4F7'; rr(c, cd.x + cd.w - 60, y - 4, 46, 8, 4); c.fill();
+      return;
+    }
+    txt(c, r.label, cd.x + cd.w - 14, y, { size: 10, weight: 500, color: '#667085' });
+    const q = seg(t, r.t0, r.t1);
+    const shown = r.dir === 'ltr' ? r.value.slice(0, Math.round(r.value.length * q)) : (q > 0 ? r.value : '');
+    if (r.value === 'B' && q > 0) {
+      rr(c, cd.x + 14, y - 8.5, 20, 17, 5); c.fillStyle = '#ECF3FF'; c.fill();
+      txt(c, 'B', cd.x + 24, y + .5, { size: 10.5, weight: 700, color: INDIGO, align: 'center', dir: 'ltr' });
+    } else if (r.dir === 'rtl') {
+      c.globalAlpha *= q; txt(c, shown, cd.x + 14, y, { size: 10.5, weight: 600, color: '#1D2939', align: 'left' }); c.globalAlpha /= q || 1;
+    } else {
+      txt(c, shown, cd.x + 14, y, { size: 10.5, weight: 700, color: '#1D2939', align: 'left', dir: 'ltr' });
+      if (q > 0 && q < 1) {
+        c.font = '700 10.5px Vaz'; c.direction = 'ltr';
+        const w = c.measureText(shown).width;
+        c.fillStyle = INDIGO; c.fillRect(cd.x + 15 + w, y - 6, 1.4, 12);
+      }
+    }
+    if (i < ROWS.length - 1) { c.fillStyle = '#F2F4F7'; c.fillRect(cd.x + 14, y + 15, cd.w - 28, 1); }
+  });
+  c.restore();
+}
+
+/* ── related drawings: the archive graph ────────────────────────────────── */
+const NODES = [
+  { x: 14, y: 30, n: '34-04-01-M-U4-118' },
+  { x: 40, y: 84, n: '34-04-02-P-U4-207' },
+  { x: 14, y: 138, n: '34-04-01-S-U4-033' },
+];
+function drawGraph(c, t) {
+  const hub = [cd.x + 120, cd.y];
+  NODES.forEach((nd, i) => {
+    const t0 = 5.45 + i * .18;
+    const lp = eIO(seg(t, t0, t0 + .35));
+    if (lp <= 0) return;
+    const end = [nd.x + 52, nd.y + 22];
+    c.strokeStyle = mint(.7); c.lineWidth = 1.1; c.setLineDash([3, 3]);
+    L(c, hub[0], hub[1], end[0], end[1], lp); c.setLineDash([]);
+    if (i > 0) { c.strokeStyle = ink(.22); c.lineWidth = .8; L(c, NODES[i - 1].x + 52, NODES[i - 1].y + 22, nd.x + 52, nd.y, lp); }
+    const np = eOut(seg(t, t0 + .25, t0 + .55));
+    if (np <= 0) return;
+    c.save(); c.globalAlpha *= np;
+    const cx = nd.x + 52, cy = nd.y + 11, sc = .85 + .15 * np;
+    c.translate(cx, cy); c.scale(sc, sc); c.translate(-cx, -cy);
+    rr(c, nd.x, nd.y, 104, 22, 7); c.fillStyle = 'rgba(255,255,255,.1)'; c.fill();
+    c.strokeStyle = mint(.85); c.lineWidth = 1; c.stroke();
+    c.fillStyle = ink(.9); c.fillRect(nd.x + 90, nd.y + 6, 7, 10);
+    c.fillStyle = INDIGO; c.fillRect(nd.x + 93, nd.y + 12, 3, 2.4);
+    txt(c, nd.n, nd.x + 8, nd.y + 11.5, { size: 8.5, weight: 700, color: ink(.92), align: 'left', dir: 'ltr' });
+    c.restore();
+    // a pulse travelling out to the node
+    const pp = seg(t, t0 + .35, t0 + .75);
+    if (pp > 0 && pp < 1) {
+      c.fillStyle = mint(1 - pp); c.beginPath();
+      c.arc(hub[0] + (end[0] - hub[0]) * pp, hub[1] + (end[1] - hub[1]) * pp, 2.4, 0, 7); c.fill();
+    }
+  });
+  const hp = seg(t, 5.45, 5.7);
+  if (hp > 0) { c.fillStyle = mint(hp); c.beginPath(); c.arc(...hub, 3.2, 0, 7); c.fill(); }
+}
+
+function drawBrand(c) {
+  c.strokeStyle = 'rgba(255,255,255,.07)'; c.lineWidth = 1;
+  for (let x = 0; x <= W; x += 32) { c.beginPath(); c.moveTo(x + .5, 0); c.lineTo(x + .5, H); c.stroke(); }
+  for (let y = 0; y <= H; y += 32) { c.beginPath(); c.moveTo(0, y + .5); c.lineTo(W, y + .5); c.stroke(); }
+  logo(c, W - 24 - 40, 18, 40);
+  txt(c, 'مرکز اسناد هوشمند', W - 76, 32, { size: 17, weight: 700, color: '#fff' });
+  txt(c, 'تبدیل اسناد تصویری به داده', W - 76, 52, { size: 11, weight: 400, color: 'rgba(255,255,255,.72)' });
+}
+
+let layer = null;
+function draw(c, t) {
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.globalAlpha = 1; c.fillStyle = BG; c.fillRect(0, 0, c.canvas.width, c.canvas.height);
+  c.setTransform(S, 0, 0, S, 0, 0);
+  if (MODE === 'brand') drawBrand(c);
+  // the scene is drawn on its own layer and faded as one, so the card stays
+  // opaque over the drawing while the loop fades out
+  layer ??= Object.assign(document.createElement('canvas'), { width: c.canvas.width, height: c.canvas.height });
+  const l = layer.getContext('2d');
+  l.setTransform(1, 0, 0, 1, 0, 0); l.clearRect(0, 0, layer.width, layer.height);
+  l.setTransform(S, 0, 0, S, 0, S * OY); l.globalAlpha = 1;
+  drawSheet(l, t);
+  drawScan(l, t);
+  drawDetections(l, t);
+  drawConnector(l, t);
+  drawGraph(l, t);
+  drawCard(l, t);
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.globalAlpha = 1 - eIO(seg(t, 7.35, 7.95));
+  c.drawImage(layer, 0, 0);
+  c.globalAlpha = 1;
+}
+
+(async () => {
+  for (const [file, w] of [['Vazirmatn-Regular.ttf', '400'], ['Vazirmatn-Medium.ttf', '500'],
+                           ['Vazirmatn-SemiBold.ttf', '600'], ['Vazirmatn-Bold.ttf', '700']]) {
+    const f = new FontFace('Vaz', `url(${FONTS}/${file})`, { weight: w });
+    await f.load(); document.fonts.add(f);
+  }
+  const c = document.getElementById('c');
+  c.width = Math.round(W * S); c.height = Math.round(H * S);
+  const ctx = c.getContext('2d');
+  const times = PICK ? PICK.split(',').map(Number)
+    : Array.from({ length: Math.round(DUR / STEP) }, (_, i) => +(i * STEP).toFixed(3));
+  const out = times.map(t => { draw(ctx, t); return c.toDataURL('image/png'); });
+  document.body.innerHTML = '<pre id="o">' + out.join('\n') + '</pre>';
+})();
+</script>

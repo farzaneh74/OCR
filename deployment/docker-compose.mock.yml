@@ -1,0 +1,148 @@
+# GPU-free override — the whole stack, no models, no weights, no driver.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.mock.yml up
+#
+# All four services that reserve a GPU (llama.cpp for OCR, vLLM for structuring,
+# the embedding model and the YOLO detector) are replaced IN PLACE by
+# the model-mock repo, which speaks all three of their wire protocols. Keeping the
+# service names is the point: `worker` waits on `llama`, `vllm`, `embedding` and
+# `detector` by name, and OCR_BASE_URL / STRUCT_BASE_URL / EMBEDDING_BASE_URL /
+# DETECTOR_BASE_URL in .env already point at those hostnames and ports. Nothing
+# else in the stack knows the difference, and neither docker-compose.yml nor a
+# single application file needs to change.
+#
+# Everything else — postgres, redis, minio, neo4j, qdrant, api, worker,
+# graph-worker, ingest-worker, frontend, nginx — comes from docker-compose.yml
+# untouched and runs for real. This is the full system with canned models, not a
+# partial stack, and it needs no NVIDIA runtime anywhere.
+#
+# ONE HONEST CAVEAT
+#   The answers are canned. A stack started this way will happily ingest an
+#   archive and fill Postgres, Neo4j and Qdrant with invented drawing numbers,
+#   every sheet carrying the same three detected regions. Every /health and
+#   /v1/models response says `"mock": true` so an operator can tell in one curl
+#   — but never point this at real data you intend to keep.
+#
+#   (There used to be a second caveat here: YOLO ran in-process inside the
+#   worker and could not be swapped, so this file left one real GPU dependency
+#   standing. The detector is a container now and that caveat is gone.)
+
+# Requires Docker Compose v2.24 or newer, for the `!reset` tag used below.
+
+name: naghshekhani
+
+services:
+  # ── OCR: was dots.mocr on llama.cpp ───────────────────────────────────────
+  llama:
+    # `image` is overridden as well as `build`, so the mock never gets tagged
+    # with the upstream llama.cpp name that docker-compose.yml declares.
+    image: naghshekhani-mock-model-server:latest
+    build:
+      context: ../model-mock
+    environment:
+      MOCK_ROLE: ocr
+      # Internal port 8080 — OCR_BASE_URL is http://llama:8080/v1 and the
+      # published mapping in docker-compose.yml is 8000:8080.
+      MOCK_PORT: 8080
+      # timeout | malformed | empty | http500 | truncated | repetition
+      MOCK_FAIL_MODE: ${MOCK_FAIL_MODE:-none}
+      MOCK_FAIL_TIMES: ${MOCK_FAIL_TIMES:-0}
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080"]
+    # `!reset` (Compose v2.24+) DELETES the inherited key instead of merging
+    # into it. It is the only thing that works here: an override file cannot
+    # remove the x-gpu anchor's nvidia reservation by restating it — compose
+    # deep-merges mappings and ignores an empty sequence — and a leftover device
+    # reservation makes the container fail to start on exactly the machines this
+    # file exists for. Same for the weights volume: the real llama.cpp mounts
+    # ./models/ocr, which does not exist on a laptop and would be silently
+    # created empty.
+    deploy: !reset null
+    volumes: !reset []
+    # Every field is restated: compose deep-merges mappings, so anything left
+    # out here would keep the real service's value — including llama.cpp's
+    # 10-retry, 30-second interval, which would hold `worker` back for minutes
+    # against a server that is ready in one second.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # ── Structuring: was Qwen on vLLM ─────────────────────────────────────────
+  vllm:
+    image: naghshekhani-mock-model-server:latest
+    build:
+      context: ../model-mock
+    environment:
+      # Not `auto`, even though this endpoint serves two different response
+      # shapes: the OCR-VLM fallback calls THIS server with the OCR prompt, and
+      # the mock picks its answer from the prompt rather than from the role, so
+      # `struct` still answers layout JSON when that is what was asked for.
+      MOCK_ROLE: struct
+      MOCK_PORT: 8000
+      MOCK_FAIL_MODE: ${MOCK_FAIL_MODE:-none}
+      MOCK_FAIL_TIMES: ${MOCK_FAIL_TIMES:-0}
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+    deploy: !reset null
+    volumes: !reset []
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      # The real vLLM needs ten minutes to load 35 GB of weights; this needs
+      # five seconds, and leaving the inherited start_period in place would
+      # delay every `up` by that difference.
+      start_period: 5s
+
+  # ── Embedding: was the embedding repo ─────────────────────────────────────
+  embedding:
+    image: naghshekhani-mock-model-server:latest
+    build:
+      context: ../model-mock
+    environment:
+      MOCK_ROLE: embedding
+      MOCK_PORT: 8000
+      # The vector width the mock reports on /v1/models. The application sizes
+      # its Qdrant collection from that number, so a collection created against
+      # the mock only accepts real vectors if this matches the real model's
+      # width — recreate the collection when switching back.
+      MOCK_EMBEDDING_DIM: ${MOCK_EMBEDDING_DIM:-1024}
+      MOCK_FAIL_MODE: ${MOCK_FAIL_MODE:-none}
+      MOCK_FAIL_TIMES: ${MOCK_FAIL_TIMES:-0}
+    deploy: !reset null
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # ── Detection: was the detector repo ──────────────────────────────────────
+  detector:
+    image: naghshekhani-mock-model-server:latest
+    build:
+      context: ../model-mock
+    environment:
+      MOCK_ROLE: detector
+      MOCK_PORT: 8000
+      MOCK_FAIL_MODE: ${MOCK_FAIL_MODE:-none}
+      MOCK_FAIL_TIMES: ${MOCK_FAIL_TIMES:-0}
+    deploy: !reset null
+    # The real detector bind-mounts ./models for the YOLO checkpoint. That
+    # directory does not exist on a laptop, and compose would silently create it
+    # empty; the mock needs no weights at all.
+    volumes: !reset []
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # NOTE: no `worker` override here any more, and none is needed. The worker
+  # used to carry a longhand GPU reservation because YOLO ran in-process inside
+  # it, which survived this file and blocked the stack from starting on a
+  # machine with no CUDA. Detection is a container now, so the worker is an
+  # ordinary CPU service in the base file and there is nothing left to reset.

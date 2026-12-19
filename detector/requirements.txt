@@ -1,0 +1,23 @@
+# ── YOLO detector service ────────────────────────────────────────────────────
+# The CUDA wheel index is mandatory, exactly as in services/embedding: the
+# default PyPI torch is a different build, and mixing the two inside one stack
+# is how a container ends up loading a driver it was not built against.
+--extra-index-url https://download.pytorch.org/whl/cu132
+torch==2.12.0+cu132
+torchvision==0.27.0+cu132
+
+# The detector itself. This is the only package here that the api/worker image
+# used to carry — it and the two wheels above were `requirements-gpu.txt`.
+ultralytics==8.3.49
+
+# Same pins as the application's requirements.txt, so the two FastAPI services
+# in this repo do not drift into different framework versions.
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+pydantic==2.10.3
+pillow==11.0.0
+
+# NOTE: ultralytics pulls `opencv-python`, which links libGL and libglib. Those
+# come from the apt layer in the Dockerfile; if you ever need this image to be
+# apt-free, swap it for `opencv-python-headless` after the install — it is the
+# same library without the GUI backends, and detection never opens a window.

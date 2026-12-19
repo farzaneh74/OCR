@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="سامانه هوشمند اسناد فنی">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6B7CFF"/>
+      <stop offset="1" stop-color="#3641F5"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5EF2C8" stop-opacity="0"/>
+      <stop offset="1" stop-color="#5EF2C8" stop-opacity=".42"/>
+    </linearGradient>
+    <clipPath id="sheet"><path d="M5.8 8H23.4L27 11.6V23.2A.8 .8 0 0 1 26.2 24H5.8A.8 .8 0 0 1 5 23.2V8.8A.8 .8 0 0 1 5.8 8Z"/></clipPath>
+  </defs>
+  <rect width="32" height="32" rx="8" fill="url(#bg)"/>
+  <path d="M5.8 8H23.4L27 11.6V23.2A.8 .8 0 0 1 26.2 24H5.8A.8 .8 0 0 1 5 23.2V8.8A.8 .8 0 0 1 5.8 8Z" fill="#FFFFFF"/>
+  <rect x="5" y="8" width="22" height="6.4" fill="url(#beam)" clip-path="url(#sheet)"/>
+  <path d="M23.4 8V11.6H27Z" fill="#C9D0FF"/>
+  <path d="M7 10H22.6M7 10V22H25V13" fill="none" stroke="#B8C2FF" stroke-width=".9" stroke-linejoin="round"/>
+  <circle cx="11.6" cy="18" r="2.3" fill="none" stroke="#465FFF" stroke-width="1.4"/>
+  <path d="M11.6 15V21M8.6 18H14.6" stroke="#8C9BFF" stroke-width=".8" stroke-linecap="round"/>
+  <rect x="17.8" y="17.4" width="7.2" height="4.6" rx=".5" fill="#465FFF"/>
+  <path d="M17.8 19.7H25M21.3 17.4V19.7" stroke="#FFFFFF" stroke-width=".75" opacity=".75"/>
+  <path d="M3 14.4H29" stroke="#5EF2C8" stroke-width="1.7" stroke-linecap="round"/>
+</svg>

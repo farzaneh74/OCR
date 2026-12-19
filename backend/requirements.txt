@@ -1,0 +1,47 @@
+# ── API ──────────────────────────────────────────────────────────────────────
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+python-multipart==0.0.17
+pydantic==2.10.3
+pydantic-settings==2.6.1
+
+# ── Auth ─────────────────────────────────────────────────────────────────────
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+email-validator==2.2.0
+
+# ── Storage ──────────────────────────────────────────────────────────────────
+sqlalchemy==2.0.36
+psycopg2-binary==2.9.10
+alembic==1.14.0
+minio==7.2.12
+neo4j==5.27.0
+qdrant-client==1.12.1
+httpx==0.28.1
+
+# ── Worker ───────────────────────────────────────────────────────────────────
+celery==5.4.0
+# Pinned: celery 5.4 allows any kombu 5.x, and 5.7 requires redis-py 6.1+, so an
+# unpinned build fails at worker start with "Redis transport requires redis-py
+# versions 6.1.0 or later". 5.4.2 is the release that shipped with celery 5.4.0.
+kombu==5.4.2
+redis==5.2.1
+
+# ── Pipeline helpers (no GPU) ────────────────────────────────────────────────
+# The API imports pure functions out of app/pipeline/core.py (drawing-number
+# repair on user edits), so these belong in the base set. The OCR and
+# structuring models are separate HTTP services — `openai` here is only the
+# client for their OpenAI-compatible endpoints, not a model.
+pillow==11.0.0
+openai==1.57.4
+numpy==2.1.3
+
+# ── Excel (ingest lists, report exports) ─────────────────────────────────────
+openpyxl==3.1.5
+
+# ── PDF (first-page rasterisation on ingest) ─────────────────────────────────
+# A PDF upload is rasterised to a PNG of its first page before the pipeline runs
+# (app/services/pdf.py). PyMuPDF is a self-contained wheel — no system poppler —
+# which is what makes it vendorable into the air-gapped image. CPU only.
+pymupdf==1.24.14
