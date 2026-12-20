@@ -18,7 +18,7 @@ import traceback
 from datetime import datetime, timezone
 
 from celery.utils.log import get_task_logger
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -54,6 +54,35 @@ MODEL_SERVER_UNAVAILABLE = "model_server_unavailable"
 # corrupt. It is `dirty` (set aside for a person), not `failed`: the file is
 # unreadable, which is a verdict on the upload, not a fault in the pipeline.
 PDF_UNREADABLE = "pdf_unreadable"
+
+# The same verdict for a file that is not a PDF and that Pillow cannot decode
+# either: a ".tif" that is really an HTML error page, a truncated scan, a ".pdf"
+# whose bytes are neither. It used to fall through to the generic handler as a
+# `processing_error`, was retried for nothing, and reached the panel as a raw
+# `UnidentifiedImageError` traceback. Nothing about a retry can change it.
+FILE_UNREADABLE = "file_unreadable"
+
+
+def _set_aside_unreadable(db: Session, revision, started: float, recorder,
+                          run_end: dict, *, reason: str, detail: str,
+                          logger) -> dict:
+    """File a sheet whose file cannot be opened at all as `dirty`, once.
+
+    `dirty`, not `failed`: it is a verdict on the upload, and the operator's
+    job is to replace the file, not to retry the run.
+    """
+    revision.status = RevisionStatus.dirty.value
+    revision.dirty_reason = reason
+    revision.dirty_detail = detail[:4000]
+    revision.error_message = None
+    revision.duration_seconds = int(time.monotonic() - started)
+    revision.processed_at = datetime.now(timezone.utc)
+    db.commit()
+    recorder.stage_done("load")
+    recorder.stage_done("save")
+    run_end.update(outcome=RunOutcome.DIRTY, reason=reason, error=detail)
+    logger.warning("[%s] DIRTY (%s): %s", revision.uuid[:8], reason, detail)
+    return {"revision_id": revision.id, "status": "dirty", "reason": reason}
 
 
 def _set_aside(db: Session, revision_id: int, started: float, detail: str,
@@ -285,23 +314,25 @@ def process_revision(self, revision_id: int) -> dict:
                 # A PDF we cannot even rasterise is a sheet that cannot be read,
                 # not a crash: set it aside for a person rather than filing it as
                 # a processing error and retrying a file that will fail again.
-                detail = str(exc)
-                revision.status = RevisionStatus.dirty.value
-                revision.dirty_reason = PDF_UNREADABLE
-                revision.dirty_detail = detail[:4000]
-                revision.duration_seconds = int(time.monotonic() - started)
-                revision.processed_at = datetime.now(timezone.utc)
-                db.commit()
-                recorder.stage_done("load")
-                recorder.stage_done("save")
-                run_end.update(outcome=RunOutcome.DIRTY, reason=PDF_UNREADABLE, error=detail)
-                logger.warning("[%s] DIRTY (pdf_unreadable): %s", short, detail)
-                return {"revision_id": revision_id, "status": "dirty",
-                        "reason": PDF_UNREADABLE}
+                return _set_aside_unreadable(
+                    db, revision, started, recorder, run_end,
+                    reason=PDF_UNREADABLE, detail=str(exc), logger=logger)
         else:
             image_bytes = raw
 
-        image = Image.open(io.BytesIO(image_bytes))
+        # Decoded here, fully, so a file that is not an image at all - or is
+        # cut short - is judged now, under its own reason, instead of raising
+        # from deep inside the pipeline as an anonymous processing error.
+        try:
+            image = Image.open(io.BytesIO(image_bytes))
+            image.load()
+        except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as exc:
+            return _set_aside_unreadable(
+                db, revision, started, recorder, run_end,
+                reason=FILE_UNREADABLE,
+                detail=(f"the file is neither a PDF nor an image this system can "
+                        f"read ({type(exc).__name__}: {exc})"),
+                logger=logger)
         revision.image_width, revision.image_height = image.size
         recorder.stage_done("load")
 

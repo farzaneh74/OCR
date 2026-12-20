@@ -69,7 +69,7 @@ afterEach(() => { vi.useRealTimers() })
 describe('DashboardPage', () => {
   it('asks for fourteen days of history and the eight most recently changed documents', async () => {
     renderDashboard()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
     expect(dashboard).toHaveBeenCalledWith(14)
     expect(list).toHaveBeenCalledWith({ page: 1, page_size: 8, sort: 'updated_at', order: 'desc' })
   })
@@ -116,7 +116,8 @@ describe('DashboardPage', () => {
 
     expect(screen.getByRole('img', { name: '۸۴٪ تکمیل' })).toBeInTheDocument()
     expect(screen.getByText('۱۱ برگه در صف')).toBeInTheDocument()
-    expect(screen.getByText('۱۲ از ۱۶ پردازشگر مشغول')).toBeInTheDocument()
+    // The busy-processor count is not shown on the dashboard.
+    expect(screen.queryByText(/پردازشگر مشغول/)).not.toBeInTheDocument()
     expect(screen.getByText(/پایان حدود ۴ دقیقه دیگر/)).toBeInTheDocument()
   })
 
@@ -163,19 +164,50 @@ describe('DashboardPage', () => {
     ] }) as never)
     renderDashboard()
 
-    const second = (await screen.findByText('34-01-07-I-BB-511')).closest('a')!
+    const second = (await screen.findByText('340107IBB511')).closest('a')!
     expect(within(second).getByText('نیازمند بررسی')).toBeInTheDocument()
-    expect(within(screen.getByText('34-04-01-M-U4-501').closest('a')!).getByText('پردازش‌شده')).toBeInTheDocument()
+    expect(within(screen.getByText('340401MU4501').closest('a')!).getByText('پردازش‌شده')).toBeInTheDocument()
 
     await userEvent.click(second)
     expect(currentLocation()).toBe('/documents/d2')
+  })
+
+  it('titles a recent document by its file name, with the drawing number read and its sheet beneath', async () => {
+    list.mockReturnValue(ok({ total: 1, page: 1, page_size: 8, items: [doc({
+      source_filename: '34-06-40-V-10-667.tif', drawing_number_core: '34-06-40-V-10-667',
+      full_number: '34-06-40-V-10-667-001', sheet_number: '001',
+    })] }) as never)
+    renderDashboard()
+
+    const row = (await screen.findByText('34-06-40-V-10-667.tif')).closest('a')!
+    expect(row).toHaveAttribute('href', '/documents/d1')
+    expect(within(row).getByText('340640V10667')).toBeInTheDocument()
+    expect(within(row).getByText('001')).toBeInTheDocument()
+  })
+
+  it('the trend draws what came in, what was filed, held for review and set aside', async () => {
+    const zeros = Array.from({ length: 14 }, () => 0)
+    // Three uploads three days ago, every one set aside: not a flat line.
+    const uploaded = zeros.map((_, i) => (i === 10 ? 3 : 0))
+    dashboard.mockReturnValue(ok(data({
+      trend: { uploaded, processed: zeros, needs_review: zeros, rejected: uploaded },
+    })) as never)
+    renderDashboard()
+
+    const chart = await screen.findByRole('img', { name: 'روند پردازش' })
+    const panel = chart.closest('section') ?? chart.parentElement!.parentElement!
+    for (const label of ['بارگذاری‌شده', 'ثبت در آرشیو', 'نیازمند بررسی', 'کنارگذاشته / خطا']) {
+      expect(within(panel as HTMLElement).getAllByText(label).length).toBeGreaterThan(0)
+    }
+    // One line per series.
+    expect(chart.querySelectorAll('path').length).toBeGreaterThanOrEqual(4)
   })
 
   it('tells the story of recent work', async () => {
     renderDashboard()
     const entry = (await screen.findByText('علی رضایی')).closest('li')!
     expect(entry).toHaveTextContent('عنوان را اصلاح کرد در')
-    expect(entry).toHaveTextContent('34-02-11-J-54-207')
+    expect(entry).toHaveTextContent('340211J54207')
     expect(entry).toHaveTextContent('۱۲ دقیقه پیش')
   })
 

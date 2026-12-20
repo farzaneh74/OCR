@@ -25,6 +25,11 @@ export const REASONS: Record<string, { label: string; hint: string; english: str
     hint: 'این فایل PDF باز یا به تصویر تبدیل نشد؛ ممکن است خراب، رمزگذاری‌شده یا خالی باشد. فایل سالم را دوباره وارد کنید.',
     english: 'The PDF could not be rasterised (empty, encrypted or corrupt)',
   },
+  file_unreadable: {
+    label: 'فایل خوانده نشد',
+    hint: 'این فایل نه PDF است و نه تصویری که سامانه بتواند باز کند؛ ممکن است خراب، ناقص یا با پسوند نادرست ذخیره شده باشد. فایل سالم را دوباره وارد کنید.',
+    english: 'The file is neither a PDF nor a readable image',
+  },
   conflicting_title_blocks: {
     label: 'کادرهای عنوان متناقض',
     hint: 'چند کادر عنوان بدون هم‌پوشانی تشخیص داده شد؛ ممکن است دو سند با هم اسکن شده باشند.',
@@ -65,7 +70,7 @@ export const REASON_GROUPS = {
   title_block: ['no_title_block', 'conflicting_title_blocks', 'title_block_ocr_failed',
     'pdf_no_drawing'],
   unreadable: ['no_drawing_number', 'title_block_unreadable'],
-  system: ['processing_error', 'model_server_unavailable', 'pdf_unreadable'],
+  system: ['processing_error', 'model_server_unavailable', 'pdf_unreadable', 'file_unreadable'],
 } as const
 
 /* ── A sheet's file format ────────────────────────────────────────────────── */
@@ -79,6 +84,24 @@ export const formatLabel = (format: string | null | undefined) =>
 
 /** Whether a sheet came in as a PDF. */
 export const isPdf = (format: string | null | undefined) => format === 'pdf'
+
+/** The archive's Format column choices: the extension a sheet was uploaded as. */
+export const FILE_FORMATS = ['tif', 'tiff', 'png', 'pdf', 'dwg'] as const
+
+/** A file's extension, lower-case and without the dot ("" when it has none). */
+export const fileExtension = (name: string | null | undefined) => {
+  const match = /\.([A-Za-z0-9]{1,5})$/.exec((name ?? '').trim())
+  return match ? match[1].toLowerCase() : ''
+}
+
+/** How a sheet's format is shown: its extension in capitals ("TIF", "PDF"), or
+    the kind recorded for it when the file name carries no extension. */
+export const extensionLabel = (name: string | null | undefined, format?: string | null) =>
+  fileExtension(name).toUpperCase() || formatLabel(format)
+
+/** A PDF stands out in red; every image format is neutral. */
+export const extensionTone = (name: string | null | undefined, format?: string | null): Tone =>
+  (fileExtension(name) || (isPdf(format) ? 'pdf' : '')) === 'pdf' ? FORMATS.pdf.tone : 'neutral'
 
 /* ── Where a sheet came in from ───────────────────────────────────────────── */
 export const SOURCES: Record<string, { label: string; tone: Tone }> = {
@@ -95,6 +118,24 @@ export function sheetState(d: { status?: string | null; is_edited?: boolean; war
   if (d.warning_count) return { label: 'نیازمند بررسی', tone: 'warning' }
   if (d.is_edited) return { label: 'اصلاح‌شده', tone: 'purple' }
   return { label: 'پردازش‌شده', tone: 'success' }
+}
+
+/** The set-aside reasons that are a failure of the pipeline rather than of the
+    scan - the «خطا در پردازش» bucket. Mirrors the server's
+    PROCESSING_ERROR_REASONS (app/pipeline/warnings.py). */
+export const PROCESSING_ERROR_REASONS: readonly string[] = ['processing_error', 'model_server_unavailable']
+
+/** A single uploaded file's state, for the ingest page's latest files: like
+    `sheetState`, but telling a sheet that was set aside (کنارگذاشته‌شده) from
+    one the pipeline failed on (خطا در پردازش). */
+export function fileState(f: {
+  status?: string | null; dirty_reason?: string | null; is_edited?: boolean; warning_count?: number
+}): { label: string; tone: Tone } {
+  if (f.status === 'failed'
+    || (f.status === 'dirty' && PROCESSING_ERROR_REASONS.includes(f.dirty_reason ?? ''))) {
+    return { label: 'خطا در پردازش', tone: 'danger' }
+  }
+  return sheetState(f)
 }
 
 /* ── Problem reports ──────────────────────────────────────────────────────── */

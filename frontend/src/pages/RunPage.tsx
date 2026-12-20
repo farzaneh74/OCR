@@ -8,7 +8,7 @@ import { Segmented } from '@/components/controls'
 import { PageHeader, Panel } from '@/components/page'
 import { Pill } from '@/components/pill'
 import { StatTile } from '@/components/stat-tile'
-import { compact, fa, faDateTime, faDuration, faTime, msLabel } from '@/lib/format'
+import { compact, fa, faDateTime, faDuration, faTime, msLabel, plainNumber } from '@/lib/format'
 import { RUN_OUTCOMES, reasonLabel } from '@/lib/labels'
 import { cn } from '@/lib/utils'
 import { runsApi } from '../services/api'
@@ -57,7 +57,7 @@ export default function RunPage() {
   }
 
   const o = run ? RUN_OUTCOMES[run.outcome] ?? RUN_OUTCOMES.failed : null
-  const name = run ? (run.source_filename || run.document_number || run.revision_uuid.slice(0, 8)) : ''
+  const name = run ? (run.source_filename || plainNumber(run.document_number) || run.revision_uuid.slice(0, 8)) : ''
   const modelMs = run ? Object.values(run.time_share.by_kind_ms).reduce((s, v) => s + v, 0) : 0
   const failedCalls = run?.calls.filter(c => !c.ok).length ?? 0
 
@@ -67,7 +67,7 @@ export default function RunPage() {
         crumbs={[{ label: 'پایش', to: '/monitoring' }, { label: 'اجراها', to: '/runs' }, { label: `اجرای ${fa(Number(id))}` }]}
         title={run ? <span dir="ltr">{name}</span> : <Skeleton className="h-6 w-56" />}
         badge={o && <Pill tone={o.tone}>{o.label}</Pill>}
-        subtitle={run && <>پردازش برگه · {faDateTime(run.started_at)} · <span dir="ltr">{run.worker ?? '—'}</span></>}
+        subtitle={run && <>{run.source_filename && run.document_number && <>شماره نقشه <span dir="ltr" className="font-semibold text-foreground">{plainNumber(run.document_number)}</span> · </>}پردازش برگه · {faDateTime(run.started_at)} · <span dir="ltr">{run.worker ?? '—'}</span></>}
         actions={run?.document_uuid && (
           <Button variant="outline" size="lg" onClick={() => navigate(`/documents/${run.document_uuid}`)}>
             سند <ExternalLink />
@@ -383,7 +383,7 @@ function InfoView({ run }: { run: RunDetail }) {
   const rows: [string, React.ReactNode][] = [
     ['شناسه‌ی اجرا', <span dir="ltr">#{run.id}</span>],
     ['برگه', <span dir="ltr">{run.revision_uuid}</span>],
-    ['شماره نقشه', <span dir="ltr">{run.document_number ?? '—'}</span>],
+    ['شماره نقشه', <span dir="ltr">{plainNumber(run.document_number) || '—'}</span>],
     ['فایل', <span dir="ltr">{run.source_filename ?? '—'}</span>],
     ['worker', <span dir="ltr">{run.worker ?? '—'}</span>],
     ['در صف از', run.queued_at ? faDateTime(run.queued_at) : '—'],

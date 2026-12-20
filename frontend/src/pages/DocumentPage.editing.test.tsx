@@ -85,11 +85,11 @@ describe('reading a document', () => {
     const pending = deferred<unknown>()
     api.get.mockReturnValue(pending.promise as never)
     renderPage()
-    expect(screen.queryByText('34-04-01-M-U4-501-032')).not.toBeInTheDocument()
+    expect(screen.queryByText('340401MU4501032')).not.toBeInTheDocument()
 
     pending.resolve({ data: documentWith() })
 
-    expect(await screen.findAllByText('34-04-01-M-U4-501-032')).not.toHaveLength(0)
+    expect(await screen.findAllByText('340401MU4501032')).not.toHaveLength(0)
   })
 
   it('a document that does not exist offers the way back to the archive', async () => {
@@ -143,6 +143,57 @@ describe('reading a document', () => {
 
     const cell = screen.getByText('File name', { selector: 'dt' }).parentElement!
     expect(cell).toHaveTextContent(revision().source_filename!)
+  })
+
+  it('puts the file name in the drawing number\'s column, where the contractor was', async () => {
+    renderPage()
+    await loaded()
+
+    const terms = [...document.querySelectorAll('#sec-metadata dt')].map(dt => dt.textContent)
+    const at = (label: string) => terms.indexOf(label)
+    // Five to a row: the file name opens the second row, under the drawing
+    // number; the contractor follows the issue.
+    expect(at('Drawing number')).toBe(0)
+    expect(at('File name')).toBe(5)
+    expect(at('Contractor')).toBeGreaterThan(at('File name'))
+    expect(document.querySelector('#sec-metadata dl')).toHaveClass('xl:grid-cols-5')
+  })
+
+  it('titles the page with the file name and shows the extracted drawing number under it', async () => {
+    renderPage()
+    await loaded()
+
+    const header = document.querySelector('header')!
+    const title = within(header).getByText(revision().source_filename!, { selector: 'span' })
+    expect(title).toHaveClass('font-bold')
+    // The drawing number the OCR read, dash-free, sits beneath the title.
+    const under = within(header).getByText(/Drawing no\./).parentElement!
+    expect(under).toHaveTextContent('Drawing no. 340401MU4501032')
+    expect(title.compareDocumentPosition(under) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows drawing numbers without their dashes', async () => {
+    renderPage()
+    await loaded()
+
+    const cell = screen.getByText('Drawing number', { selector: 'dt' }).parentElement!
+    expect(cell).toHaveTextContent('340401MU4501032')
+    expect(cell).not.toHaveTextContent('-')
+    // The references too.
+    expect(screen.getByText('340401MU4502')).toBeInTheDocument()
+  })
+
+  it('an untouched number without its dashes is not sent as a change', async () => {
+    renderPage()
+    await loaded()
+    await edit()
+    await userEvent.clear(metaInput('Contractor'))
+    await userEvent.type(metaInput('Contractor'), 'KOBE STEEL')
+    await save()
+
+    await waitFor(() => expect(api.updateRevision).toHaveBeenCalled())
+    const payload = api.updateRevision.mock.calls[0][1] as { title_block?: Record<string, unknown> }
+    expect(payload.title_block).not.toHaveProperty('drawing_number')
   })
 
   it('reads left to right, in English', async () => {
@@ -238,7 +289,8 @@ describe('editing', () => {
     await edit()
 
     expect(screen.getByText('Editing')).toBeInTheDocument()
-    expect(metaInput('Drawing number')).toHaveValue('34-04-01-M-U4-501-032')
+    // Without its dashes, like everywhere else; the server puts them back.
+    expect(metaInput('Drawing number')).toHaveValue('340401MU4501032')
     expect(metaInput('Drawing number')).toHaveAttribute('dir', 'auto')
     expect(screen.getByPlaceholderText('Separate each block from the next with a blank line'))
       .toHaveValue('NOTE ONE\n\nNOTE TWO')

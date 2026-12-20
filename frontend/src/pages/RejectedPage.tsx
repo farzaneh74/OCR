@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
-  CheckIcon, FileImage, FileText, Info, Inbox, ListFilter, Search, Trash2, TriangleAlert, X,
+  Archive, CheckIcon, FileImage, FileText, Info, Inbox, ListFilter, Search, ServerCrash, Trash2,
+  TriangleAlert, X,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { documentsApi, systemApi } from '../services/api'
@@ -23,9 +24,10 @@ import { Pager } from '@/components/pager'
 import { Pill } from '@/components/pill'
 import { StatTile } from '@/components/stat-tile'
 import { DrawingNumber } from '@/components/drawing-number'
-import { fa, faAgo } from '@/lib/format'
+import { fa, faAgo, plainNumber } from '@/lib/format'
 import { FORMATS, REASONS, REASON_GROUPS, formatLabel, isPdf, reasonLabel } from '@/lib/labels'
 import { cn } from '@/lib/utils'
+import { useReturnToItem } from '../hooks/useReturnToItem'
 import type { RejectedItem } from '../types'
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -48,13 +50,25 @@ const PAGE_SIZE = 50
 /* Where a sheet came in from, in the left-to-right list. */
 const SOURCE_EN: Record<string, string> = { upload: 'upload', folder: 'archive', excel: 'Excel' }
 
-const CATEGORY_LABEL: Record<string, string> = {
+const CATEGORY_LABEL: Record<Category, string> = {
+  title_block: 'مشکل کادر عنوان',
+  unreadable: 'شماره یا فیلد ناخوانا',
   set_aside: 'کنار گذاشته شده',
   processing_error: 'خطا در پردازش',
 }
 
+/* The categories, in the order the chips show them: the two groups of reasons
+   the summary cards count, then the two buckets the dashboard uses. */
+type Category = 'title_block' | 'unreadable' | 'set_aside' | 'processing_error'
+const CATEGORIES: Category[] = ['title_block', 'unreadable', 'set_aside', 'processing_error']
+
+/* «عدم وجود نقشه مهندسی (PDF)» is offered beside the two buckets: it is one
+   reason, filtered as `?reason=`, but operators look for it as a category. */
+const PDF_NO_DRAWING = 'pdf_no_drawing'
+
 export default function RejectedPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const isAdmin = useIsAdmin()
   const [params, setParams] = useSearchParams()
 
@@ -95,7 +109,7 @@ export default function RejectedPage() {
     setLoading(true)
     setSelected(new Set())
     systemApi.rejected(page, PAGE_SIZE, {
-      reason, category: category as 'set_aside' | 'processing_error' | undefined, q: query,
+      reason, category: category as Category | undefined, q: query,
     })
       .then(r => {
         setItems(r.data.items); setTotal(r.data.total); setByReason(r.data.by_reason)
@@ -121,15 +135,14 @@ export default function RejectedPage() {
 
   const sum = (keys: readonly string[]) => keys.reduce((s, k) => s + (byReason[k] ?? 0), 0)
 
-  /* The reasons that currently have sheets, plus «عدم وجود نقشه مهندسی (PDF)»
-     always: this filter must be offered on the page even before the first PDF
-     whose first page carries no engineering drawing has been set aside, so it
-     shows with a zero count rather than appearing only once one exists. */
-  const reasonEntries: [string, number][] = Object.entries(byReason)
-    .map(([key, count]) => [key, Number(count)] as [string, number])
-  if (!reasonEntries.some(([key]) => key === 'pdf_no_drawing')) {
-    reasonEntries.push(['pdf_no_drawing', 0])
-  }
+  /* One filter at a time: a category, or the one reason offered beside them. */
+  const categoryCount = (key: Category) =>
+    key === 'title_block' ? sum(REASON_GROUPS.title_block)
+      : key === 'unreadable' ? sum(REASON_GROUPS.unreadable)
+        : categories[key]
+  const showAll = () => patch({ category: undefined, reason: undefined })
+  const showCategory = (key: Category) =>
+    patch({ category: category === key ? undefined : key, reason: undefined })
 
   /* Several sheets at once; failures are counted, not dropped. */
   const retryMany = async (targets: RejectedItem[]) => {
@@ -170,8 +183,14 @@ export default function RejectedPage() {
   const chosen = items.filter(i => selected.has(i.uuid))
 
   /* The per-file page: the item travels in the navigation so the page has it at
-     once; a direct link re-fetches the list and finds it. */
-  const openItem = (item: RejectedItem) => navigate(`/rejected/${item.uuid}`, { state: { item } })
+     once; a direct link re-fetches the list and finds it. The list's own address
+     goes with it, so the page's back button returns to this page of the list,
+     where the row is brought back into view. */
+  const remember = useReturnToItem('rejected', !loading && items.length > 0)
+  const openItem = (item: RejectedItem) => {
+    remember(item.uuid)
+    navigate(`/rejected/${item.uuid}`, { state: { item, from: location.pathname + location.search } })
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -217,12 +236,14 @@ export default function RejectedPage() {
 
       <div className="scrollport min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[1400px] px-7 pt-6 pb-14">
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div data-testid="rejected-summary" className="grid gap-4 sm:grid-cols-3 xl:grid-cols-5">
             <StatTile icon={TriangleAlert} tone="danger" label="همه" value={fa(allTotal)} />
             <StatTile icon={Inbox} tone="warning" label="مشکل کادر عنوان" value={fa(sum(REASON_GROUPS.title_block))}
               hint="پیدانشده، متناقض، ناخوانا" />
             <StatTile icon={ListFilter} tone="primary" label="شماره یا فیلد ناخوانا" value={fa(sum(REASON_GROUPS.unreadable))}
               hint="بازنگری، شماره قطعه، شرح، شماره نقشه" />
+            <StatTile icon={Archive} tone="danger" label="کنار گذاشته شده‌ها" value={fa(categories.set_aside ?? 0)} />
+            <StatTile icon={ServerCrash} tone="neutral" label="خطا در پردازش" value={fa(categories.processing_error ?? 0)} />
           </div>
 
           {/* ── Search by uploaded file name ──────────────────────────────── */}
@@ -248,33 +269,22 @@ export default function RejectedPage() {
             </div>
           </div>
 
-          {/* ── Category filter: the two buckets and «همه», always shown ──── */}
+          {/* ── Category filter: «همه», the two buckets, and «عدم وجود نقشه
+              مهندسی (PDF)» - always shown, a zero count included ─────────── */}
           <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 shadow-xs"
             role="group" aria-label="دسته">
             <span className="text-[12.5px] text-muted-foreground">دسته:</span>
-            <Chip active={!category} count={allTotal} onClick={() => patch({ category: undefined })}>همه</Chip>
-            <Chip active={category === 'set_aside'} count={categories.set_aside}
-              onClick={() => patch({ category: 'set_aside' })}>{CATEGORY_LABEL.set_aside}</Chip>
-            <Chip active={category === 'processing_error'} count={categories.processing_error}
-              onClick={() => patch({ category: 'processing_error' })}>{CATEGORY_LABEL.processing_error}</Chip>
+            <Chip active={!category && !reason} count={allTotal} onClick={showAll}>همه</Chip>
+            {CATEGORIES.map(key => (
+              <Chip key={key} active={category === key} count={categoryCount(key)}
+                onClick={() => showCategory(key)}>{CATEGORY_LABEL[key]}</Chip>
+            ))}
+            <Chip active={reason === PDF_NO_DRAWING} count={byReason[PDF_NO_DRAWING] ?? 0}
+              onClick={() => patch({ reason: reason === PDF_NO_DRAWING ? undefined : PDF_NO_DRAWING, category: undefined })}>
+              {reasonLabel(PDF_NO_DRAWING)}
+            </Chip>
           </div>
 
-          {/* ── Reason filter: the specific reasons within the current view ───
-              Always rendered: `reasonEntries` carries «عدم وجود نقشه مهندسی
-              (PDF)» even when no sheet has that reason yet, so the filter is
-              offered on the page rather than appearing only once one exists. */}
-          {reasonEntries.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 shadow-xs"
-              role="group" aria-label="دلیل">
-              <span className="text-[12.5px] text-muted-foreground">دلیل:</span>
-              {reasonEntries.map(([key, count]) => (
-                <Chip key={key} active={reason === key} count={Number(count)}
-                  onClick={() => patch({ reason: reason === key ? undefined : key })}>
-                  {reasonLabel(key)}
-                </Chip>
-              ))}
-            </div>
-          )}
 
           {reason && REASONS[reason] && (
             <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-info/25 bg-info-subtle px-4 py-3 text-[13px] text-info-text">
@@ -297,7 +307,7 @@ export default function RejectedPage() {
                 </EmptyHeader>
               </Empty>
             ) : (
-              <div className="overflow-x-auto" dir="ltr">
+              <div className="list-scroll" dir="ltr">
                 <table className="w-full text-[13px]">
                   <thead>
                     <tr className="bg-muted/50 text-[12px] text-muted-foreground">
@@ -318,7 +328,7 @@ export default function RejectedPage() {
                   </thead>
                   <tbody className="stagger">
                     {items.map(item => (
-                      <tr key={item.uuid} data-row onClick={() => openItem(item)}
+                      <tr key={item.uuid} data-row data-return-id={item.uuid} onClick={() => openItem(item)}
                         className="cursor-pointer border-t border-border border-s-[3px] border-s-transparent transition-colors hover:border-s-primary hover:bg-accent/40">
                         {isAdmin && (
                           <td className="px-4 py-3" onClick={e => e.stopPropagation()}>
@@ -345,7 +355,7 @@ export default function RejectedPage() {
                               <span className="flex items-center gap-2">
                                 <DrawingNumber className="block max-w-[240px] truncate font-bold"
                                   title={item.source_path || item.source_filename || ''}>
-                                  {item.display_number || item.source_filename || '—'}
+                                  {plainNumber(item.display_number) || item.source_filename || '—'}
                                 </DrawingNumber>
                                 <Pill tone={FORMATS[item.source_format ?? 'image']?.tone ?? 'neutral'}>
                                   {formatLabel(item.source_format)}

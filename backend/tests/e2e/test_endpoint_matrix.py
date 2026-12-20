@@ -67,6 +67,7 @@ MATRIX: list[tuple] = [
     ("GET", "/api/v1/tree/browse", None, DENIED, ALLOWED, ALLOWED, ALLOWED),
     ("GET", "/api/v1/tree/search?q=34", None, DENIED, ALLOWED, ALLOWED, ALLOWED),
     ("GET", "/api/v1/ingest/batches", None, DENIED, ALLOWED, ALLOWED, ALLOWED),
+    ("GET", "/api/v1/ingest/recent", None, DENIED, ALLOWED, ALLOWED, ALLOWED),
     ("GET", "/api/v1/users/me", None, DENIED, ALLOWED, ALLOWED, ALLOWED),
     # Counts, not contents — a viewer already sees every document these count,
     # so withholding the total would protect nothing. Documented as `any` in 07.

@@ -7,7 +7,7 @@ import os
 import re
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import and_, case, false, func, or_, select
@@ -129,6 +129,15 @@ def stats(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     )
 
 
+
+# The set-aside page's «مشکل کادر عنوان» and «شماره یا فیلد ناخوانا»: the reasons
+# each card counts (REASON_GROUPS in the frontend's lib/labels.ts) and each
+# category chip filters by. A PDF whose first page has no drawing is a title-
+# block problem too: the pipeline found no title block on it.
+TITLE_BLOCK_REASONS = ("no_title_block", "conflicting_title_blocks",
+                       "title_block_ocr_failed", "pdf_no_drawing")
+UNREADABLE_REASONS = ("no_drawing_number", "title_block_unreadable")
+
 @router.get("/rejected", summary="Sheets the pipeline could not read")
 def rejected(
     db: Session = Depends(get_db),
@@ -141,8 +150,9 @@ def rejected(
     page_size: int = Query(50, ge=1, le=500),
     reason: str | None = None,
     category: str | None = Query(
-        None, pattern="^(set_aside|processing_error)$",
-        description="The dashboard bucket: set_aside or processing_error"),
+        None, pattern="^(set_aside|processing_error|title_block|unreadable)$",
+        description="The dashboard bucket (set_aside or processing_error), or a "
+                    "group of reasons: title_block or unreadable"),
     q: str | None = Query(None, description="Search the uploaded file name"),
 ):
     """A dirty sheet is not an error to be hidden — it is a scan that needs
@@ -163,6 +173,11 @@ def rejected(
     elif category == "set_aside":
         stmt = stmt.where(and_(dirty, or_(rsn.is_(None),
                                           rsn.notin_(PROCESSING_ERROR_REASONS))))
+    # The page's summary cards, as filters: the same reasons they add up.
+    elif category == "title_block":
+        stmt = stmt.where(rsn.in_(TITLE_BLOCK_REASONS))
+    elif category == "unreadable":
+        stmt = stmt.where(rsn.in_(UNREADABLE_REASONS))
     if q and q.strip():
         ids = _matching_revision_ids(db, stmt, q)
         stmt = stmt.where(Revision.id.in_(ids) if ids else false())
@@ -431,20 +446,34 @@ def _pipeline_capacity() -> dict:
         return out
 
 
-def _day_start(at: datetime) -> datetime:
-    return at.replace(hour=0, minute=0, second=0, microsecond=0)
+def _display_offset() -> timedelta:
+    """How far the panel's clock is from UTC (Tehran, +03:30, by default)."""
+    from app.core.config import get_settings
+    return timedelta(minutes=get_settings().display_utc_offset_minutes)
 
 
-def _per_day(db: Session, column, start: datetime, days: int, *where) -> list[int]:
-    """How many rows fall on each of `days` days from `start`, by `column`."""
+def _local_day(at: datetime, offset: timedelta) -> date:
+    """The calendar day `at` falls on for the people reading the panel. A naive
+    value is UTC - what every column here stores."""
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return (at.astimezone(timezone.utc) + offset).date()
+
+
+def _per_day(db: Session, column, first: date, days: int, offset: timedelta,
+             *where) -> list[int]:
+    """How many rows fall on each of `days` local days from `first`, by `column`.
+
+    Days are the panel's own (see `display_utc_offset_minutes`), not UTC's: a
+    sheet processed at 01:00 in Tehran belongs to that day, where UTC would
+    still have counted it on the day before."""
+    start = datetime.combine(first, dtime.min, tzinfo=timezone.utc) - offset
     values = db.execute(select(column).where(column >= start, *where)).scalars().all()
     out = [0] * days
     for at in values:
         if at is None:
             continue
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=timezone.utc)
-        i = (at - start).days
+        i = (_local_day(at, offset) - first).days
         if 0 <= i < days:
             out[i] += 1
     return out
@@ -460,19 +489,31 @@ def dashboard(
     from app.services import runs as run_service
 
     now = datetime.now(timezone.utc)
-    today = _day_start(now)
-    start = today - timedelta(days=days - 1)
+    offset = _display_offset()
+    first = _local_day(now, offset) - timedelta(days=days - 1)
     week_ago = now - timedelta(days=7)
 
     ready = Revision.status == RevisionStatus.ready.value
     rejected = Revision.status.in_([RevisionStatus.dirty.value, RevisionStatus.failed.value])
 
-    processed = _per_day(db, Revision.processed_at, start, days, ready)
-    flagged = _per_day(db, Revision.processed_at, start, days, ready,
-                       Revision.open_warning_count > 0)
-    set_aside = _per_day(db, Revision.processed_at, start, days, rejected)
-    created = _per_day(db, Document.created_at, start, days)
-    edits = _per_day(db, RevisionEdit.created_at, start, days, RevisionEdit.action == "edit")
+    # The trend, per local day:
+    #   uploaded      every sheet that came in, whatever became of it - by when
+    #                 it arrived. Without it, a day of uploads that were all set
+    #                 aside (or are still queued) drew as a day of nothing.
+    #   processed     sheets filed in the archive, by when the pipeline finished.
+    #   needs_review  of those, the ones held for a key-field review - the same
+    #                 «نیازمند بررسی» category the card counts. Any open warning
+    #                 used to count, so هشداردار sheets were drawn as needing
+    #                 review.
+    #   rejected      sheets set aside or failed, by when the pipeline gave up.
+    uploaded = _per_day(db, Revision.created_at, first, days, offset)
+    processed = _per_day(db, Revision.processed_at, first, days, offset, ready)
+    flagged = _per_day(db, Revision.processed_at, first, days, offset, ready,
+                       Revision.warning_category == NEEDS_REVIEW)
+    set_aside = _per_day(db, Revision.processed_at, first, days, offset, rejected)
+    created = _per_day(db, Document.created_at, first, days, offset)
+    edits = _per_day(db, RevisionEdit.created_at, first, days, offset,
+                     RevisionEdit.action == "edit")
 
     total = db.execute(select(func.count(Document.id))).scalar_one()
     # The total as it stood at the end of each day, for the archive's sparkline.
@@ -547,8 +588,9 @@ def dashboard(
     activity.sort(key=lambda e: e["created_at"], reverse=True)
 
     return {
-        "days": [(start + timedelta(days=i)).date().isoformat() for i in range(days)],
-        "trend": {"processed": processed, "needs_review": flagged, "rejected": set_aside},
+        "days": [(first + timedelta(days=i)).isoformat() for i in range(days)],
+        "trend": {"uploaded": uploaded, "processed": processed, "needs_review": flagged,
+                  "rejected": set_aside},
         "kpis": {
             "documents_total": total,
             "documents_week_ago": db.execute(
@@ -641,6 +683,12 @@ def queue_list(
 
 
 # ─── Activity log ────────────────────────────────────────────────────────────
+def _number_like(column, needle: str):
+    """A stored drawing number (34-02-08-K-80-588) matched by the typed text with
+    or without its dashes - the panel shows numbers without them."""
+    return or_(column.ilike(needle), func.replace(column, "-", "").ilike(needle.replace("-", "")))
+
+
 def _ingest_label(batch: IngestBatch) -> str:
     if batch.source == "upload":
         return batch.note or ""
@@ -663,7 +711,7 @@ def _activity_entries(db: Session, kind: str | None, needle: str | None,
                   .order_by(RevisionEdit.created_at.desc()).limit(limit))
         if needle:
             edit_q = edit_q.where(or_(
-                RevisionEdit.document_number.ilike(needle),
+                _number_like(RevisionEdit.document_number, needle),
                 RevisionEdit.username.ilike(needle),
                 RevisionEdit.user_full_name.ilike(needle)))
         for edit, doc_uuid in db.execute(edit_q).all():
@@ -684,7 +732,7 @@ def _activity_entries(db: Session, kind: str | None, needle: str | None,
                     .order_by(WarningReview.created_at.desc()).limit(limit))
         if needle:
             review_q = review_q.where(or_(
-                WarningReview.document_number.ilike(needle),
+                _number_like(WarningReview.document_number, needle),
                 WarningReview.username.ilike(needle),
                 WarningReview.user_full_name.ilike(needle)))
         for review, doc_uuid in db.execute(review_q).all():
@@ -740,7 +788,7 @@ def activity_log(
     def _edit_count():
         stmt = select(func.count(RevisionEdit.id))
         if needle:
-            stmt = stmt.where(or_(RevisionEdit.document_number.ilike(needle),
+            stmt = stmt.where(or_(_number_like(RevisionEdit.document_number, needle),
                                   RevisionEdit.username.ilike(needle),
                                   RevisionEdit.user_full_name.ilike(needle)))
         return db.execute(stmt).scalar_one()
@@ -748,7 +796,7 @@ def activity_log(
     def _review_count():
         stmt = select(func.count(WarningReview.id))
         if needle:
-            stmt = stmt.where(or_(WarningReview.document_number.ilike(needle),
+            stmt = stmt.where(or_(_number_like(WarningReview.document_number, needle),
                                   WarningReview.username.ilike(needle),
                                   WarningReview.user_full_name.ilike(needle)))
         return db.execute(stmt).scalar_one()

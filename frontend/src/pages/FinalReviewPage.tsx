@@ -11,10 +11,11 @@ import { PageHeader } from '@/components/page'
 import { Pager } from '@/components/pager'
 import { DrawingNumber } from '@/components/drawing-number'
 import { Pill } from '@/components/pill'
-import { FORMATS, formatLabel, isPdf } from '@/lib/labels'
-import { fa, faAgo } from '@/lib/format'
+import { extensionLabel, extensionTone } from '@/lib/labels'
+import { fa, faAgo, plainNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { FinalReviewDocument, RevisionSummary } from '../types'
+import { useReturnToItem } from '../hooks/useReturnToItem'
+import type { DocumentFacets, FinalReviewDocument, RevisionSummary } from '../types'
 
 /* ═══════════════════════════════════════════════════════════════════════════
    اسناد بازنگری نهایی — the drawings that are done.
@@ -23,8 +24,11 @@ import type { FinalReviewDocument, RevisionSummary } from '../types'
    on a key-field review (نیازمند بررسی) nor set aside (کنار گذاشته شده). Each
    card shows the whole version history of a drawing number, newest first, with
    the latest revision — the one the database already records as the document's
-   latest, i.e. its final revision — picked out in green. Everything lives in the
-   URL, so a search is a shareable link.
+   latest, i.e. its final revision — picked out in green. A card is titled by the
+   file the latest sheet was uploaded as, with the drawing number the OCR read and
+   its sheet number beneath. Everything lives in the URL, so a search is a
+   shareable link, and coming back from a drawing lands on the same page with
+   that drawing's card in view.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 const PAGE_SIZE = 50
@@ -43,6 +47,8 @@ export default function FinalReviewPage() {
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState(query)
+  // Why the list is empty, asked for only when it is: what the archive does hold.
+  const [holds, setHolds] = useState<DocumentFacets | null>(null)
 
   /* One writer for the URL, so any change resets to the first page unless it is
      itself a page change. */
@@ -62,7 +68,16 @@ export default function FinalReviewPage() {
   }, [page, query])
 
   useEffect(() => { load() }, [load])
+  useEffect(() => {
+    if (loading || items.length > 0 || query) { setHolds(null); return }
+    let current = true
+    Promise.resolve(documentsApi.facets({})).then(r => { if (current) setHolds(r.data) }).catch(() => {})
+    return () => { current = false }
+  }, [loading, items.length, query])
   useEffect(() => { setSearch(query) }, [query])
+
+  // The card opened last, brought back into view when the list is shown again.
+  const remember = useReturnToItem('final-review', !loading && items.length > 0)
 
   /* Search as you type, by drawing number or title: a short pause after the last
      keystroke runs the query. Enter submits at once. */
@@ -118,31 +133,75 @@ export default function FinalReviewPage() {
                   <EmptyDescription>
                     {query ? 'عبارت دیگری را امتحان کنید.' : 'نقشه‌هایی که خوانده و بایگانی شده‌اند اینجا نمایش داده می‌شوند.'}
                   </EmptyDescription>
+                  {!query && holds && (
+                    <div className="mt-3 flex flex-col items-center gap-1.5 text-[13px] text-muted-foreground" data-testid="final-review-why">
+                      {holds.total === 0 ? (
+                        <span>هنوز هیچ سندی در آرشیو ثبت نشده است؛ فایل‌های بارگذاری‌شده یا هنوز در صف پردازش‌اند، یا کنار گذاشته شده‌اند.</span>
+                      ) : (
+                        <span>{fa(holds.total)} سند در آرشیو هست، اما هیچ‌کدام بدون «نیازمند بررسی» نیست.</span>
+                      )}
+                      {holds.needs_review > 0 && (
+                        <Link to="/browse?attention=needs_review" className="text-primary hover:underline">
+                          {fa(holds.needs_review)} سند نیازمند بررسی
+                        </Link>
+                      )}
+                      <Link to="/rejected" className="text-primary hover:underline">
+                        فایل‌های کنارگذاشته‌شده یا دارای خطا در پردازش
+                      </Link>
+                    </div>
+                  )}
                 </EmptyHeader>
               </Empty>
             ) : (
-              <ul className="stagger m-0 flex list-none flex-col gap-3 p-0">
-                {items.map(doc => (
+              <ul className="list-scroll stagger m-0 flex list-none flex-col gap-3 p-0">
+                {items.map(doc => {
+                  const extracted = plainNumber(doc.drawing_number_core || doc.full_number)
+                  const title = doc.source_filename || extracted
+                  // Every format the drawing came in as, across its revisions,
+                  // in the order they first appear (newest revision first).
+                  const formats = [...new Set(doc.revisions.map(r =>
+                    extensionLabel(r.source_filename, r.source_format)))]
+                  return (
                   <li key={doc.uuid}>
-                    <div className="rounded-xl border border-border bg-card p-4 shadow-xs transition hover:border-[var(--border-hover)]">
+                    <div data-return-id={doc.uuid}
+                      className="rounded-xl border border-border bg-card p-4 shadow-xs transition hover:border-[var(--border-hover)]">
                       <div className="flex items-start gap-3">
                         <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-accent text-primary">
                           <FileText className="size-5" />
                         </span>
                         <div className="min-w-0 flex-1">
-                          <Link to={`/documents/${doc.uuid}`} className="hover:text-primary">
-                            <DrawingNumber className="block text-[15px] font-bold">
-                              {doc.display_number || doc.full_number}
-                            </DrawingNumber>
+                          {/* The file name is the title; the number the OCR read
+                              and its sheet sit under it, left to right like the
+                              name above them. */}
+                          <Link to={`/documents/${doc.uuid}`} onClick={() => remember(doc.uuid)}
+                            dir="ltr" title={title}
+                            className="block truncate text-start text-[15px] font-bold hover:text-primary">
+                            {title}
                           </Link>
-                          <div className="truncate text-[12.5px] text-muted-foreground" dir="auto">
+                          <div dir="ltr" className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-start text-[12px]">
+                            {doc.source_filename && (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className="text-muted-foreground">Drawing no.</span>
+                                <DrawingNumber className="font-semibold text-secondary-foreground">{extracted}</DrawingNumber>
+                              </span>
+                            )}
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="text-muted-foreground">Sheet</span>
+                              {doc.sheet_number
+                                ? <DrawingNumber className="font-semibold text-secondary-foreground">{doc.sheet_number}</DrawingNumber>
+                                : <span className="text-muted-foreground">—</span>}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[12.5px] text-muted-foreground" dir="auto">
                             {doc.description || 'بدون عنوان'}
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
-                          {isPdf(doc.source_format) && (
-                            <Pill tone={FORMATS.pdf.tone} dir="ltr">{formatLabel(doc.source_format)}</Pill>
-                          )}
+                          <span className="flex flex-wrap items-center gap-1" dir="ltr" aria-label="قالب‌ها">
+                            {formats.map(f => (
+                              <Pill key={f} tone={f === 'PDF' ? 'danger' : 'neutral'}>{f}</Pill>
+                            ))}
+                          </span>
                           <span className="whitespace-nowrap text-[12px] text-muted-foreground">
                             {fa(doc.revision_count)} بازنگری
                           </span>
@@ -154,13 +213,16 @@ export default function FinalReviewPage() {
                       <div className="mt-3 flex flex-wrap gap-2" dir="ltr">
                         {doc.revisions.map(rev => (
                           <RevisionBadge key={rev.uuid} rev={rev}
-                            onOpen={() => navigate(
-                              `/documents/${doc.uuid}?revision=${encodeURIComponent(rev.revision_code)}`)} />
+                            onOpen={() => {
+                              remember(doc.uuid)
+                              navigate(`/documents/${doc.uuid}?revision=${encodeURIComponent(rev.revision_code)}`)
+                            }} />
                         ))}
                       </div>
                     </div>
                   </li>
-                ))}
+                  )
+                })}
               </ul>
             )}
             {!loading && items.length > 0 && (
@@ -192,9 +254,12 @@ function RevisionBadge({ rev, onOpen }: { rev: RevisionSummary; onOpen: () => vo
           <span>نهایی</span>
         </>
       )}
-      {isPdf(rev.source_format) && (
-        <span className="rounded bg-danger-subtle px-1 text-[10px] font-bold text-danger-text">PDF</span>
-      )}
+      {/* The file format of this revision, whatever it is: TIF, TIFF, PNG, PDF… */}
+      <span data-format className={cn('rounded px-1 text-[10px] font-bold',
+        extensionTone(rev.source_filename, rev.source_format) === 'danger'
+          ? 'bg-danger-subtle text-danger-text' : 'bg-secondary text-secondary-foreground')}>
+        {extensionLabel(rev.source_filename, rev.source_format)}
+      </span>
       <span className="text-[11px] opacity-70">{faAgo(rev.created_at)}</span>
     </button>
   )

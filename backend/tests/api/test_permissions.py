@@ -164,6 +164,8 @@ MATRIX: tuple[Route, ...] = (
     Route("POST", "/api/v1/ingest/folder", 401, 403, ALLOW, ALLOW, body={}),
     Route("GET", "/api/v1/ingest/batches", 401, ALLOW, ALLOW, ALLOW),
     Route("GET", "/api/v1/ingest/batches/no-such-uuid", 401, ALLOW, ALLOW, ALLOW),
+    # The newest files and what became of each - read-only, like the archive.
+    Route("GET", "/api/v1/ingest/recent", 401, ALLOW, ALLOW, ALLOW),
     # Browsing INGEST_ROOT discloses the layout of the mounted archive volume,
     # which is a filesystem listing and not archive content.
     Route("GET", "/api/v1/ingest/browse", 401, 403, ALLOW, ALLOW),

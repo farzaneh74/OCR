@@ -12,7 +12,7 @@ import { PageHeader } from '@/components/page'
 import { Pill } from '@/components/pill'
 import { DrawingNumber } from '@/components/drawing-number'
 import { errorMessage } from '@/lib/errors'
-import { faAgo, faBytes } from '@/lib/format'
+import { faAgo, faBytes, plainNumber } from '@/lib/format'
 import { REPORT_CATEGORIES, REPORT_STATUS, categoryLabel, reasonLabel } from '@/lib/labels'
 import { cn } from '@/lib/utils'
 import { reportsApi } from '../services/api'
@@ -93,9 +93,9 @@ export default function MyReportsPage() {
                         <td className="px-3 py-4">
                           {r.document_uuid
                             ? <Link to={`/documents/${r.document_uuid}`} className="hover:text-primary">
-                                <DrawingNumber className="block font-semibold">{r.document_number}</DrawingNumber>
+                                <DrawingNumber className="block font-semibold">{plainNumber(r.document_number)}</DrawingNumber>
                               </Link>
-                            : <DrawingNumber className="block font-semibold">{r.document_number || r.source_filename || '—'}</DrawingNumber>}
+                            : <DrawingNumber className="block font-semibold">{plainNumber(r.document_number) || r.source_filename || '—'}</DrawingNumber>}
                           <SheetStatePill state={r.sheet_state} />
                         </td>
                         <td className="px-3 py-4">
@@ -225,7 +225,7 @@ function NewReportForm({ onSent }: { onSent: () => void }) {
                       on && 'bg-accent hover:bg-accent')}>
                     {t.kind === 'document' ? <FileText className="size-4 shrink-0 text-primary" /> : <FileImage className="size-4 shrink-0 text-muted-foreground" />}
                     <span className="min-w-0 flex-1">
-                      <DrawingNumber className="block truncate text-[13px] font-bold">{t.number}</DrawingNumber>
+                      <DrawingNumber className="block truncate text-[13px] font-bold">{t.kind === 'document' ? plainNumber(t.number) : t.number}</DrawingNumber>
                       <span className="block truncate text-[11.5px] text-muted-foreground" dir="auto">
                         {t.title || (t.reason ? `کادر عنوان: ${reasonLabel(t.reason)}` : '')}
                       </span>

@@ -10,7 +10,7 @@ import {
   Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
 } from '@/components/ui/empty'
 import { useIsAdmin } from '@/lib/roles'
-import { fa, faAgo } from '@/lib/format'
+import { fa, faAgo, plainNumber } from '@/lib/format'
 import type { QueueItem } from '../types'
 import { documentsApi, systemApi } from '../services/api'
 
@@ -99,7 +99,7 @@ export default function QueueDialog({ open, onOpenChange, onChanged }: {
                   </span>
                   <div className="min-w-0 flex-1" dir="ltr">
                     <div className="truncate text-[13px] font-medium text-foreground" title={item.source_filename || item.uuid}>
-                      {item.source_filename || item.display_number || '—'}
+                      {item.source_filename || plainNumber(item.display_number) || '—'}
                     </div>
                     <div className="truncate text-[11px] text-muted-foreground" dir="rtl">
                       {isProcessing

@@ -29,10 +29,16 @@ def test_the_workbench_counts_what_was_processed_each_day(viewer_client, db, mak
                                                           make_revision):
     document = make_document()
     make_revision(document, status="ready", processed_at=NOW)
+    # A key field in question is «نیازمند بررسی»; a warning on another field
+    # (هشداردار) is not, and the trend's review line must not count it.
     make_revision(document, revision_code="A", status="ready", processed_at=NOW,
+                  warnings=[{"id": "w", "code": "key_field_missing", "severity": "warning",
+                             "status": "open", "message": "m", "params": {}}])
+    make_revision(document, revision_code="B", status="ready", processed_at=NOW,
                   warnings=[{"id": "w", "code": "reference_invalid", "severity": "warning",
                              "status": "open", "message": "m", "params": {}}])
-    make_revision(None, status="dirty", processed_at=NOW - timedelta(days=1))
+    make_revision(None, status="dirty", processed_at=NOW - timedelta(days=1),
+                  created_at=NOW - timedelta(days=1))
     make_revision(None, status="pending")
     db.add(RevisionEdit(action="edit", changes=[], document_number=document.full_number))
     db.commit()
@@ -40,14 +46,58 @@ def test_the_workbench_counts_what_was_processed_each_day(viewer_client, db, mak
     body = viewer_client.get("/api/v1/system/dashboard", params={"days": 7}).json()
 
     assert len(body["days"]) == 7
-    assert body["trend"]["processed"][-1] == 2
+    assert body["trend"]["processed"][-1] == 3
     assert body["trend"]["needs_review"][-1] == 1
     assert body["trend"]["rejected"][-2] == 1
-    assert body["kpis"]["processed_today"] == 2
+    # Every sheet that came in is counted on the day it arrived, whatever
+    # became of it - the set-aside one yesterday, the queued one today.
+    assert body["trend"]["uploaded"][-1] == 4
+    assert body["trend"]["uploaded"][-2] == 1
+    assert body["kpis"]["processed_today"] == 3
     assert body["kpis"]["edited_week"] == 1
     assert body["status"]["pending"] == 1
     assert body["queue"]["queued"] == 1
     assert body["activity"][0]["kind"] == "edit"
+
+
+def test_the_workbench_counts_uploads_that_were_all_set_aside(viewer_client, make_revision):
+    """A day of uploads that the pipeline set aside or failed on - or that are
+    still queued - is not a day of nothing."""
+    three_days_ago = NOW - timedelta(days=3)
+    make_revision(None, status="dirty", dirty_reason="no_title_block",
+                  created_at=three_days_ago, processed_at=three_days_ago)
+    make_revision(None, status="failed", created_at=three_days_ago,
+                  processed_at=three_days_ago)
+    make_revision(None, status="pending", created_at=three_days_ago)
+
+    body = viewer_client.get("/api/v1/system/dashboard", params={"days": 14}).json()
+
+    assert len(body["days"]) == 14
+    assert body["trend"]["uploaded"][-4] == 3
+    assert body["trend"]["rejected"][-4] == 2
+    assert sum(body["trend"]["processed"]) == 0
+
+
+def test_the_workbench_counts_by_the_panel_s_day_not_utc(viewer_client, make_revision,
+                                                         monkeypatch):
+    """01:00 in Tehran is still 21:30 the day before in UTC; the sheet belongs to
+    the day the people reading the panel processed it on."""
+    from app.api.v1.endpoints import system
+
+    offset = timedelta(minutes=210)
+    monkeypatch.setattr(system, "_display_offset", lambda: offset)
+    local_today = (NOW + offset).date()
+    # 00:30 local time today, which is yesterday evening in UTC.
+    just_after_midnight = datetime.combine(local_today, datetime.min.time(),
+                                           tzinfo=timezone.utc) - offset + timedelta(minutes=30)
+    make_revision(None, status="ready", created_at=just_after_midnight,
+                  processed_at=just_after_midnight)
+
+    body = viewer_client.get("/api/v1/system/dashboard", params={"days": 7}).json()
+
+    assert body["days"][-1] == local_today.isoformat()
+    assert body["trend"]["processed"][-1] == 1
+    assert body["trend"]["uploaded"][-1] == 1
 
 
 # ─── Archive ─────────────────────────────────────────────────────────────────

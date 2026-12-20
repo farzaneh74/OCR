@@ -233,8 +233,13 @@ def report_targets(
     if kind in ("all", "processed"):
         stmt = select(Document).order_by(Document.updated_at.desc()).limit(8)
         if q.strip():
-            stmt = stmt.where(or_(Document.full_number.ilike(needle),
-                                  Document.description.ilike(needle)))
+            # A number typed without its dashes - the way the panel shows it -
+            # matches the stored, dashed one too.
+            compact = q.strip().replace("-", "")
+            stmt = stmt.where(or_(
+                Document.full_number.ilike(needle),
+                func.replace(Document.full_number, "-", "").ilike(f"%{compact}%"),
+                Document.description.ilike(needle)))
         out += [{"kind": "document", "document_uuid": d.uuid, "revision_uuid": None,
                  "number": d.full_number, "title": d.description, "sheet_state": "ready",
                  "reason": None} for d in db.execute(stmt).scalars().all()]

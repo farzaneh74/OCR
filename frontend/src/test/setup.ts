@@ -127,6 +127,8 @@ const realConsoleError = console.error
 
 beforeEach(() => {
   localStorage.clear()
+  // Lists remember the row last opened in sessionStorage (useReturnToItem).
+  sessionStorage.clear()
   useAuthStore.setState({ token: null, user: null })
   fatal = []
   console.error = (...args: unknown[]) => {

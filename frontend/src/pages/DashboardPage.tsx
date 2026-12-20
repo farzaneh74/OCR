@@ -13,7 +13,7 @@ import { Pill } from '@/components/pill'
 import { StatTile, Delta } from '@/components/stat-tile'
 import { DrawingNumber } from '@/components/drawing-number'
 import { describeActivity } from '@/lib/activity'
-import { fa, faAgo, faDuration, shortAgo } from '@/lib/format'
+import { fa, faAgo, faDuration, plainNumber, shortAgo } from '@/lib/format'
 import { sheetState } from '@/lib/labels'
 import { useIsAdmin } from '@/lib/roles'
 import { cn } from '@/lib/utils'
@@ -75,11 +75,16 @@ export default function DashboardPage() {
   const reviewCount = k?.needs_review ?? 0
   const warnCount = k?.has_warning ?? 0
   const cleanReady = status ? Math.max(0, status.ready - reviewCount - warnCount) : 0
+  /* The trend leads with what came in: a day of uploads the pipeline set aside
+     is not a day of nothing. Filed, held for review and set aside follow. */
+  const uploaded = data ? (data.trend.uploaded ?? data.trend.processed) : []
   const average = data
-    ? Math.round(data.trend.processed.reduce((s, v) => s + v, 0) / Math.max(1, data.trend.processed.length))
+    ? Math.round(uploaded.reduce((s, v) => s + v, 0) / Math.max(1, uploaded.length))
     : 0
-  const peak = data ? data.trend.processed.indexOf(Math.max(...data.trend.processed)) : undefined
-  const labels = data?.days.map(d => new Date(d).toLocaleDateString('fa-IR', { month: 'short', day: 'numeric' }))
+  const peak = data && uploaded.some(v => v > 0) ? uploaded.indexOf(Math.max(...uploaded)) : undefined
+  // A bare "2026-12-07" parses as UTC midnight; noon keeps it on its own date
+  // in any timezone the browser is set to.
+  const labels = data?.days.map(d => new Date(`${d}T12:00:00`).toLocaleDateString('fa-IR', { month: 'short', day: 'numeric' }))
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -130,17 +135,21 @@ export default function DashboardPage() {
                 <LineChart height={220} labels={labels} marker={peak} ariaLabel="روند پردازش"
                   format={v => fa(Math.round(v))}
                   series={[
-                    { label: 'پردازش‌شده', values: data.trend.processed, color: 'var(--primary)', fill: true },
+                    { label: 'بارگذاری‌شده', values: uploaded, color: 'var(--primary)', fill: true },
+                    { label: 'ثبت در آرشیو', values: data.trend.processed, color: 'var(--success)' },
                     { label: 'نیازمند بررسی', values: data.trend.needs_review, color: 'var(--orange)', dashed: true },
+                    { label: 'کنارگذاشته / خطا', values: data.trend.rejected, color: 'var(--danger)', dashed: true },
                   ]} />
               )}
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <Legend items={[
-                  { label: 'پردازش‌شده', color: 'var(--primary)' },
+                  { label: 'بارگذاری‌شده', color: 'var(--primary)' },
+                  { label: 'ثبت در آرشیو', color: 'var(--success)' },
                   { label: 'نیازمند بررسی', color: 'var(--orange)', dashed: true },
+                  { label: 'کنارگذاشته / خطا', color: 'var(--danger)', dashed: true },
                 ]} />
                 <span className="ms-auto text-[12px] text-muted-foreground">
-                  میانگین روزانه: <b className="text-foreground">{fa(average)} برگه</b>
+                  میانگین بارگذاری روزانه: <b className="text-foreground">{fa(average)} برگه</b>
                 </span>
               </div>
             </Panel>
@@ -205,6 +214,11 @@ export default function DashboardPage() {
                 <ul className="stagger m-0 list-none divide-y divide-border border-t border-border p-0" dir="ltr">
                   {recent.map(d => {
                     const state = sheetState(d)
+                    /* Titled by the file the sheet was uploaded as, with the
+                       drawing number the OCR read and its sheet beneath - the
+                       way the archive lists it. */
+                    const extracted = plainNumber(d.drawing_number_core || d.full_number)
+                    const title = d.source_filename || extracted
                     return (
                       <li key={d.uuid}>
                         <Link to={`/documents/${d.uuid}`}
@@ -213,7 +227,13 @@ export default function DashboardPage() {
                             <FileText className="size-4" />
                           </span>
                           <span className="min-w-0 flex-1">
-                            <DrawingNumber className="block text-[13.5px] font-bold">{d.full_number}</DrawingNumber>
+                            <span title={title} className="block truncate text-start text-[13.5px] font-bold">{title}</span>
+                            {d.source_filename && (
+                              <span className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-muted-foreground">
+                                Drawing no. <DrawingNumber className="font-semibold text-secondary-foreground">{extracted}</DrawingNumber>
+                                {d.sheet_number && <> · Sheet <DrawingNumber className="font-semibold text-secondary-foreground">{d.sheet_number}</DrawingNumber></>}
+                              </span>
+                            )}
                             <span className="block truncate text-[12px] text-muted-foreground" dir="auto">
                               {d.description || 'No title'}
                             </span>
@@ -279,10 +299,9 @@ export default function DashboardPage() {
   )
 }
 
-/** The queue under the donut: how many sheets, when they will be through, and
-    one square per processor, filled while it is busy. */
+/** The queue under the donut: how many sheets are waiting and when they will be
+    through. Says so only when no processor is answering at all. */
 function QueueBox({ queue }: { queue: DashboardData['queue'] }) {
-  const capacity = Math.min(queue.capacity, 32)
   return (
     <div className="mt-5 rounded-xl bg-accent/50 px-4 py-3.5">
       <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
@@ -294,21 +313,8 @@ function QueueBox({ queue }: { queue: DashboardData['queue'] }) {
           </span>
         )}
       </div>
-      {capacity > 0 ? (
-        <>
-          <div className="mt-3 flex flex-wrap gap-1.5" aria-hidden>
-            {Array.from({ length: capacity }, (_, i) => (
-              <span key={i} className={cn('h-3.5 w-4 rounded-[3px]', i < queue.busy ? 'bg-primary' : 'bg-input/60')} />
-            ))}
-          </div>
-          <div className="mt-2 text-[11.5px] text-muted-foreground">
-            {fa(queue.busy)} از {fa(queue.capacity)} پردازشگر مشغول
-          </div>
-        </>
-      ) : (
-        <div className="mt-2 text-[11.5px] text-muted-foreground">
-          {queue.workers ? `${fa(queue.workers)} پردازشگر` : 'هیچ پردازشگری پاسخ نداد'}
-        </div>
+      {!queue.workers && !queue.capacity && (
+        <div className="mt-2 text-[11.5px] text-muted-foreground">هیچ پردازشگری پاسخ نداد</div>
       )}
     </div>
   )

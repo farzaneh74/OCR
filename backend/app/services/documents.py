@@ -263,7 +263,19 @@ def recompute_latest(db: Session, doc: Document) -> "LatestChange":
     ten-revision document must promote A and re-index it — silently leaving the
     graph pointing at a revision that no longer exists is the worst outcome.
     """
-    previous_id = doc.latest_revision_id
+    # One recompute per document at a time. Two workers finishing two revisions
+    # of the same drawing together each read the set without the other's
+    # uncommitted sheet, and the later commit overwrote the earlier one's
+    # result: one revision counted where there were two, or the older one left
+    # as latest. The row lock queues the second behind the first, and under READ
+    # COMMITTED its query below then sees the first one's committed revision.
+    # Excel imports queue every version of a drawing back to back
+    # (app/services/ingest_order.py), which makes exactly this overlap common.
+    # The previous latest is read from the locked row, not the loaded object: the
+    # object may predate the other worker's commit.
+    previous_id = db.execute(
+        select(Document.latest_revision_id).where(Document.id == doc.id).with_for_update()
+    ).scalar_one()
 
     revisions = db.execute(
         select(Revision)

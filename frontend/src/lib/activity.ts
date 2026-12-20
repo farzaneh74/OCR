@@ -1,5 +1,5 @@
 import type { ActivityEntry } from '../types'
-import { fa } from './format'
+import { fa, plainNumber } from './format'
 
 /* ═══════════════════════════════════════════════════════════════════════════
    One line of the activity feed, in Persian: who, what they did, and to which
@@ -41,7 +41,8 @@ const REVIEW_VERBS: Record<string, string> = {
 export interface ActivityLine {
   who: string
   text: string
-  /** The sheet, set apart because it is Latin and a link. */
+  /** The sheet, set apart because it is Latin and a link. A drawing number
+      reads without its dashes, like everywhere else in the panel. */
   target: string | null
 }
 
@@ -57,16 +58,16 @@ export function describeActivity(entry: ActivityEntry, { self = false } = {}): A
     return { who, text, target: entry.label || null }
   }
   if (entry.kind === 'review') {
-    return { who, text: REVIEW_VERBS[entry.action] ?? 'هشداری را بررسی کرد در', target: entry.document_number }
+    return { who, text: REVIEW_VERBS[entry.action] ?? 'هشداری را بررسی کرد در', target: plainNumber(entry.document_number) || null }
   }
   if (entry.action === 'edit') {
     const fields = entry.fields.map(f => FIELD_LABELS_FA[f] ?? f).filter((f, i, a) => a.indexOf(f) === i)
     const what = fields.length === 0 ? 'برگه' : fields.length > 2
       ? `${fields.slice(0, 2).join(' و ')} و …`
       : fields.join(' و ')
-    return { who, text: `${what} را اصلاح کرد در`, target: entry.document_number }
+    return { who, text: `${what} را اصلاح کرد در`, target: plainNumber(entry.document_number) || null }
   }
-  return { who, text: EDIT_VERBS[entry.action] ?? 'برگه را تغییر داد:', target: entry.document_number }
+  return { who, text: EDIT_VERBS[entry.action] ?? 'برگه را تغییر داد:', target: plainNumber(entry.document_number) || null }
 }
 
 /** «صبح بخیر» by the hour. */

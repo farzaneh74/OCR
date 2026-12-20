@@ -199,6 +199,8 @@ SET_ASIDE_REASONS = frozenset({
     # مهندسی»), and a PDF that could not be rasterised at all.
     "pdf_no_drawing",
     "pdf_unreadable",
+    # A file that is neither a PDF nor an image Pillow can decode.
+    "file_unreadable",
     # legacy reasons still on sheets filed by older releases
     "title_block_ocr_failed",
     "conflicting_title_blocks",

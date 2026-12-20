@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     # note that "*" together with credentials is invalid per the CORS spec.
     cors_allowed_origins: str = "*"
 
+    # Where the panel's days begin and end: the workbench's trend counts a sheet
+    # on the day it happened for the people reading it, not on the UTC day. In
+    # minutes east of UTC; Iran Standard Time (+03:30) keeps no daylight saving
+    # since 2022, so a fixed offset is exact.
+    display_utc_offset_minutes: int = 210
+
     # ── First-run bootstrap ──────────────────────────────────────────────────
     # The API used to seed `admin` / `admin123` whenever the users table was
     # empty — on every startup, so deleting all users silently recreated a
@@ -391,7 +397,17 @@ class Settings(BaseSettings):
     # ── Derived helpers ──────────────────────────────────────────────────────
     @property
     def ingest_suffixes(self) -> set[str]:
-        return {e.strip().lower() for e in self.ingest_extensions.split(",") if e.strip()}
+        """The file suffixes ingest accepts, lower-case, each with its dot.
+
+        `.pdf` is always among them. PDF intake is built into the worker, not
+        an optional extra, and deployments whose `.env` predates it carry an
+        INGEST_EXTENSIONS line without `.pdf`; that line silently overrode the
+        default, so every PDF in the archive picker read «قابل پردازش نیست».
+        A value written without the leading dot ("pdf") is accepted too.
+        """
+        suffixes = {e.strip().lower() for e in self.ingest_extensions.split(",") if e.strip()}
+        suffixes = {e if e.startswith(".") else f".{e}" for e in suffixes}
+        return suffixes | {".pdf"}
 
     @staticmethod
     def _floats(raw: str) -> list[float]:

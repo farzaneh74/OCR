@@ -243,6 +243,25 @@ def test_rejected_can_be_narrowed_to_one_reason(admin_client, make_revision):
 
 
 @pytest.mark.integration
+def test_rejected_filters_by_the_title_block_and_unreadable_groups(admin_client, make_revision):
+    """«مشکل کادر عنوان» and «شماره یا فیلد ناخوانا» are categories too: each
+    filters by the reasons its summary card counts."""
+    for reason in ("no_title_block", "conflicting_title_blocks", "title_block_ocr_failed",
+                   "pdf_no_drawing", "no_drawing_number", "title_block_unreadable",
+                   "processing_error"):
+        make_revision(status="dirty", dirty_reason=reason)
+
+    def reasons(category):
+        body = admin_client.get(REJECTED, params={"category": category}).json()
+        return sorted(i["dirty_reason"] for i in body["items"])
+
+    assert reasons("title_block") == sorted(["no_title_block", "conflicting_title_blocks",
+                                             "title_block_ocr_failed", "pdf_no_drawing"])
+    assert reasons("unreadable") == ["no_drawing_number", "title_block_unreadable"]
+    assert admin_client.get(REJECTED, params={"category": "nonsense"}).status_code == 422
+
+
+@pytest.mark.integration
 def test_rejected_search_ignores_punctuation_and_case(admin_client, make_revision):
     """An operator copies the drawing number straight off a title block
     ("34-04-01-M-T5-005") and expects it to find a file named with

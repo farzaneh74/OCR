@@ -29,10 +29,11 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { PageHeader } from '@/components/page'
 import { Pill } from '@/components/pill'
-import { FORMATS, formatLabel } from '@/lib/labels'
-import { fa, latinDate, num } from '@/lib/format'
+import { FILE_FORMATS, extensionLabel, extensionTone } from '@/lib/labels'
+import { fa, latinDate, num, plainNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Pager } from '@/components/pager'
+import { useReturnToItem } from '../hooks/useReturnToItem'
 import type { DocumentFacets, DocumentListItem } from '../types'
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -45,7 +46,10 @@ import type { DocumentFacets, DocumentListItem } from '../types'
    link that can be shared.
 
    The list reads left to right like every list of documents — drawing numbers
-   and English titles line up on the left. Arrow keys walk it, Enter opens a row.
+   and English titles line up on the left. Each row is titled by the file the
+   sheet was uploaded as, with the drawing number the OCR read from it beneath.
+   Arrow keys walk it, Enter opens a row; coming back lands on the same page
+   with the row that was opened in view.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 const PAGE_SIZE = 50
@@ -72,13 +76,13 @@ type Attention = (typeof ATTENTION)[number]['key']
 const COL = {
   select:     'w-9 ps-4',
   number:     'w-full min-w-[200px] ps-4',
+  sheet:      'w-[64px] text-center',
   revision:   'w-[68px] text-center',
   specs:      'w-[64px]',
   format:     'w-[84px]',
   contractor: 'w-[124px]',
   uploader:   'w-[124px]',
-  updated:    'w-[88px] text-end',
-  actions:    'w-[48px] pe-4 text-end',
+  updated:    'w-[88px] pe-4 text-end',
 } as const
 
 export default function BrowsePage() {
@@ -95,6 +99,7 @@ export default function BrowsePage() {
   const sizes = params.getAll('size')
   const contractors = params.getAll('contractor')
   const revisions = params.getAll('revision')
+  const sheets = params.getAll('sheet')
   const uploaders = params.getAll('uploader')
   const formats = params.getAll('format')
 
@@ -112,6 +117,12 @@ export default function BrowsePage() {
   const [refresh, setRefresh] = useState(0)
 
   const listRef = useRef<HTMLDivElement>(null)
+  // The row opened last, brought back into view when the list is shown again.
+  const remember = useReturnToItem('browse', !loading && docs.length > 0)
+  const openDoc = useCallback((d: DocumentListItem) => {
+    remember(d.uuid)
+    navigate(`/documents/${d.uuid}`)
+  }, [remember, navigate])
   const searchRef = useRef<HTMLInputElement>(null)
   // Which request is the current one; an answer for an older query is dropped
   // rather than painted over the list the operator is now looking at.
@@ -119,15 +130,15 @@ export default function BrowsePage() {
   const pathKey = path.join('/')
   const selection: TreeSelection = useMemo(() => ({ path }), [pathKey])
   const filterKey = [attention, sizes.join(','), contractors.join(','), revisions.join(','),
-    uploaders.join(','), formats.join(',')].join('|')
+    sheets.join(','), uploaders.join(','), formats.join(',')].join('|')
 
   const patch = useCallback((next: Record<string, string | string[] | undefined>) => {
     const sp = new URLSearchParams()
     const merged: Record<string, string | string[] | undefined> = {
       path, q: query || undefined, page: '1', sort, order,
       attention: attention || undefined,
-      size: sizes, contractor: contractors, revision: revisions, uploader: uploaders,
-      format: formats, ...next,
+      size: sizes, contractor: contractors, revision: revisions, sheet: sheets,
+      uploader: uploaders, format: formats, ...next,
     }
     Object.entries(merged).forEach(([k, v]) => {
       if (v === undefined || v === '') return
@@ -148,6 +159,7 @@ export default function BrowsePage() {
       size: sizes.length ? sizes : undefined,
       contractor: contractors.length ? contractors : undefined,
       revision: revisions.length ? revisions : undefined,
+      sheet: sheets.length ? sheets : undefined,
       uploader: uploaders.length ? uploaders : undefined,
       format: formats.length ? formats : undefined,
     })
@@ -210,12 +222,12 @@ export default function BrowsePage() {
           return next
         })
       } else if (e.key === 'Enter' && cursor >= 0 && docs[cursor]) {
-        navigate(`/documents/${docs[cursor].uuid}`)
+        openDoc(docs[cursor])
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [docs, cursor, navigate])
+  }, [docs, cursor, openDoc])
 
   const toggleSort = (column: string) => {
     if (sort === column) patch({ order: order === 'asc' ? 'desc' : 'asc', page: String(page) })
@@ -226,7 +238,7 @@ export default function BrowsePage() {
 
   const levelCrumbs = path.map((code, i) => ({ code, level: ['group', 'unit', 'section', 'dept', 'subdept'][i] }))
   const anyColumnFilter = sizes.length > 0 || contractors.length > 0 || revisions.length > 0
-    || uploaders.length > 0 || formats.length > 0
+    || sheets.length > 0 || uploaders.length > 0 || formats.length > 0
 
   /* Selection + permanent deletion. Ticking rows works like the rejected page;
      each delete removes the document everywhere — its images in MinIO, its
@@ -384,7 +396,7 @@ export default function BrowsePage() {
                     {loading ? 'در حال بارگذاری…'
                       : `${fa(total)} نقشه${query ? ` · مطابق «${query}»` : ''}`}
                     {anyColumnFilter && !loading && (
-                      <button type="button" onClick={() => patch({ size: [], contractor: [], revision: [], uploader: [], format: [] })}
+                      <button type="button" onClick={() => patch({ size: [], contractor: [], revision: [], sheet: [], uploader: [], format: [] })}
                         className="inline-flex items-center gap-1 text-primary hover:underline">
                         <X className="size-3.5" /> پاک‌کردن فیلتر ستون‌ها
                       </button>
@@ -393,12 +405,18 @@ export default function BrowsePage() {
                 </div>
               </div>
 
-              <div ref={listRef} dir="ltr" className="[&_[data-slot=table-container]]:overflow-x-auto">
+              {/* The table is its own scroll area, a little shorter than the
+                  window: its horizontal scrollbar is always on screen at the
+                  bottom of the card rather than after the last row, and the
+                  column headers (with their filters) stay in view while the
+                  rows scroll under them. */}
+              <div ref={listRef} dir="ltr"
+                className="list-scroll-host">
                 {loading ? (
                   <Table>
                     <ColumnHeader sort={sort} order={order} onSort={toggleSort}
                       facets={facets} sizes={sizes} contractors={contractors} revisions={revisions}
-                      uploaders={uploaders} formats={formats} patch={patch}
+                      sheets={sheets} uploaders={uploaders} formats={formats} patch={patch}
                       isAdmin={isAdmin} allChecked={allChecked} someChecked={someChecked}
                       onToggleAll={() => setSelected(allChecked ? new Set() : new Set(docs.map(d => d.uuid)))} />
                     <TableBody>
@@ -408,13 +426,13 @@ export default function BrowsePage() {
                           <TableCell className={COL.number}>
                             <Skeleton className="h-3.5 w-[160px]" /><Skeleton className="mt-2 h-3 w-[60%]" />
                           </TableCell>
+                          <TableCell className={COL.sheet}><Skeleton className="mx-auto h-3.5 w-8" /></TableCell>
                           <TableCell className={COL.revision}><Skeleton className="mx-auto h-5 w-9" /></TableCell>
                           <TableCell className={COL.specs}><Skeleton className="h-3.5 w-[60px]" /></TableCell>
                           <TableCell className={COL.format}><Skeleton className="h-5 w-12 rounded-full" /></TableCell>
                           <TableCell className={COL.contractor}><Skeleton className="h-3.5 w-[90px]" /></TableCell>
                           <TableCell className={COL.uploader}><Skeleton className="h-3.5 w-[90px]" /></TableCell>
                           <TableCell className={COL.updated}><Skeleton className="ms-auto h-3.5 w-16" /></TableCell>
-                          {isAdmin && <TableCell className={COL.actions}><Skeleton className="ms-auto size-6" /></TableCell>}
                         </TableRow>
                       ))}
                     </TableBody>
@@ -444,16 +462,23 @@ export default function BrowsePage() {
                   <Table>
                     <ColumnHeader sort={sort} order={order} onSort={toggleSort}
                       facets={facets} sizes={sizes} contractors={contractors} revisions={revisions}
-                      uploaders={uploaders} formats={formats} patch={patch}
+                      sheets={sheets} uploaders={uploaders} formats={formats} patch={patch}
                       isAdmin={isAdmin} allChecked={allChecked} someChecked={someChecked}
                       onToggleAll={() => setSelected(allChecked ? new Set() : new Set(docs.map(d => d.uuid)))} />
                     <TableBody className="stagger">
-                      {docs.map((d, i) => (
+                      {docs.map((d, i) => {
+                        /* The file name is the row's title; the number the OCR
+                           read from the title block sits under it. A sheet with
+                           no recorded file name is titled by its number. */
+                        const extracted = plainNumber(d.drawing_number_core || d.full_number)
+                        const title = d.source_filename || extracted
+                        return (
                         <TableRow
                           key={d.uuid}
                           data-row
+                          data-return-id={d.uuid}
                           tabIndex={0}
-                          onClick={() => navigate(`/documents/${d.uuid}`)}
+                          onClick={() => openDoc(d)}
                           onMouseEnter={() => setCursor(i)}
                           onFocus={() => setCursor(i)}
                           className={cn(
@@ -463,13 +488,16 @@ export default function BrowsePage() {
                         >
                           {isAdmin && (
                             <TableCell className={COL.select} onClick={e => e.stopPropagation()}>
-                              <Checkbox aria-label={d.display_number || d.full_number}
+                              <Checkbox aria-label={title}
                                 checked={selected.has(d.uuid)} onCheckedChange={() => toggleOne(d.uuid)} />
                             </TableCell>
                           )}
                           <TableCell className={cn(COL.number, 'py-3')}>
-                            <div className="flex items-center gap-2">
-                              <DrawingNumber className="text-[14px] font-bold">{d.display_number || d.full_number}</DrawingNumber>
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span dir="ltr" title={title}
+                                className="block min-w-0 max-w-[460px] truncate text-start text-[14px] font-bold">
+                                {title}
+                              </span>
                               {d.warning_count > 0 && (
                                 <Tooltip>
                                   <TooltipTrigger asChild>
@@ -488,10 +516,20 @@ export default function BrowsePage() {
                                 </span>
                               )}
                             </div>
+                            {d.source_filename && (
+                              <div className="mt-0.5 flex items-center gap-1.5 text-[12px]">
+                                <span className="text-muted-foreground">Drawing no.</span>
+                                <DrawingNumber className="font-semibold text-secondary-foreground">{extracted}</DrawingNumber>
+                              </div>
+                            )}
                             <div dir="auto" className="mt-0.5 max-w-[520px] truncate text-start text-[12px] text-muted-foreground">
                               {d.description || 'No title'}
-                              {d.sheet_number && <> · Sheet <span className="code">{d.sheet_number}</span></>}
                             </div>
+                          </TableCell>
+                          <TableCell className={COL.sheet}>
+                            {d.sheet_number
+                              ? <DrawingNumber className="text-[12.5px] font-semibold">{d.sheet_number}</DrawingNumber>
+                              : <span className="text-muted-foreground">—</span>}
                           </TableCell>
                           <TableCell className={COL.revision}>
                             <span className="inline-flex min-w-8 items-center justify-center rounded-md bg-secondary px-2 py-0.5 text-[12px] font-bold">
@@ -507,8 +545,8 @@ export default function BrowsePage() {
                             {d.size || '—'}
                           </TableCell>
                           <TableCell className={COL.format}>
-                            <Pill tone={FORMATS[d.source_format ?? 'image']?.tone ?? 'neutral'}>
-                              {formatLabel(d.source_format)}
+                            <Pill tone={extensionTone(d.source_filename, d.source_format)} dir="ltr">
+                              {extensionLabel(d.source_filename, d.source_format)}
                             </Pill>
                           </TableCell>
                           <TableCell className={cn(COL.contractor, 'text-secondary-foreground')}>
@@ -522,17 +560,9 @@ export default function BrowsePage() {
                           <TableCell className={cn(COL.updated, 'text-[12px] text-muted-foreground')}>
                             {latinDate(d.updated_at)}
                           </TableCell>
-                          {isAdmin && (
-                            <TableCell className={COL.actions} onClick={e => e.stopPropagation()}>
-                              <Button variant="ghost" size="icon-sm" aria-label="حذف سند"
-                                className="text-muted-foreground hover:text-destructive"
-                                onClick={() => setPendingDelete([d])}>
-                                <Trash2 />
-                              </Button>
-                            </TableCell>
-                          )}
                         </TableRow>
-                      ))}
+                        )
+                      })}
                     </TableBody>
                   </Table>
                 )}
@@ -557,11 +587,11 @@ type PatchFn = (next: Record<string, string | string[] | undefined>) => void
 /* The header: a sort-aware label on top, and under it a per-column filter the
    way a spreadsheet gives each column its own. Sorting and filtering both live
    in the URL, so each control is a plain button. */
-function ColumnHeader({ sort, order, onSort, facets, sizes, contractors, revisions, uploaders, formats, patch,
+function ColumnHeader({ sort, order, onSort, facets, sizes, contractors, revisions, sheets, uploaders, formats, patch,
   isAdmin, allChecked, someChecked, onToggleAll }: {
   sort: string; order: string; onSort: (c: string) => void
   facets: DocumentFacets | null
-  sizes: string[]; contractors: string[]; revisions: string[]; uploaders: string[]; formats: string[]; patch: PatchFn
+  sizes: string[]; contractors: string[]; revisions: string[]; sheets: string[]; uploaders: string[]; formats: string[]; patch: PatchFn
   isAdmin: boolean; allChecked: boolean; someChecked: boolean; onToggleAll: () => void
 }) {
   return (
@@ -576,8 +606,13 @@ function ColumnHeader({ sort, order, onSort, facets, sizes, contractors, revisio
         )}
         <TableHead className={COL.number}>
           <div className="flex items-center gap-2">
-            <SortButton label="Drawing" column="full_number" active={sort} order={order} onClick={onSort} />
+            <SortButton label="File · Drawing no." column="full_number" active={sort} order={order} onClick={onSort} />
           </div>
+        </TableHead>
+        <TableHead className={COL.sheet}>
+          <ColumnFilter label="Sheet" align="center"
+            options={(facets?.sheets ?? []).map(s => ({ value: s.value, label: s.value, count: s.count }))}
+            selected={sheets} onChange={next => patch({ sheet: next })} />
         </TableHead>
         <TableHead className={COL.revision}>
           <ColumnFilter label="Rev." align="center"
@@ -591,7 +626,10 @@ function ColumnHeader({ sort, order, onSort, facets, sizes, contractors, revisio
         </TableHead>
         <TableHead className={COL.format}>
           <ColumnFilter label="Format"
-            options={(facets?.formats ?? []).map(f => ({ value: f.value, label: FORMATS[f.value]?.label ?? f.value, count: f.count }))}
+            options={FILE_FORMATS.map(ext => ({
+              value: ext, label: ext,
+              count: facets ? (facets.formats.find(f => f.value === ext)?.count ?? 0) : undefined,
+            }))}
             selected={formats} onChange={next => patch({ format: next })} />
         </TableHead>
         <TableHead className={COL.contractor}>
@@ -609,7 +647,6 @@ function ColumnHeader({ sort, order, onSort, facets, sizes, contractors, revisio
             <SortButton label="Changed" column="updated_at" active={sort} order={order} onClick={onSort} align="end" />
           </div>
         </TableHead>
-        {isAdmin && <TableHead className={COL.actions}><span className="sr-only">Actions</span></TableHead>}
       </TableRow>
     </TableHeader>
   )

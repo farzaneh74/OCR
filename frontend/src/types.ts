@@ -194,6 +194,10 @@ export interface DocumentListItem {
   /** The drawing number read from the file name (FSS/NSC/WCS stripped,
    *  formatted). Display only — `full_number` stays the archive's key. */
   display_number?: string | null
+  /** The drawing number the OCR read from the title block, without the sheet. */
+  drawing_number_core?: string | null
+  /** The name the latest revision was uploaded under — the list's title. */
+  source_filename?: string | null
   /** Who uploaded the latest revision (the ingest batch's creator). */
   uploaded_by?: string | null
   /** Who last corrected the latest revision by hand. */
@@ -226,6 +230,11 @@ export interface FinalReviewDocument {
   uuid: string
   full_number: string
   display_number?: string | null
+  /** The drawing number and sheet the OCR read from the title block. */
+  drawing_number_core?: string | null
+  sheet_number?: string
+  /** The name the latest revision was uploaded under — the card's title. */
+  source_filename?: string | null
   description: string | null
   latest_revision_code: string
   revision_count: number
@@ -233,6 +242,29 @@ export interface FinalReviewDocument {
   /** The latest (final) revision's file kind: "pdf" or "image". */
   source_format?: SourceFormat
   revisions: RevisionSummary[]
+}
+
+/** One file on the ingest page's «آخرین فایل‌ها»: a revision, whatever became
+ *  of it — filed, still queued, set aside or failed. */
+export interface RecentFile {
+  uuid: string
+  /** The document it was filed under; null while queued, or when set aside. */
+  document_uuid: string | null
+  full_number: string | null
+  /** The drawing number the OCR read, when it read one. */
+  drawing_number: string | null
+  sheet_number: string
+  display_number: string | null
+  source_filename: string | null
+  source_format?: SourceFormat
+  description: string | null
+  revision_code: string
+  status: RevisionStatus
+  dirty_reason: string | null
+  is_edited: boolean
+  warning_count: number
+  created_at: string
+  updated_at: string
 }
 
 export interface PaginatedFinalReview {
@@ -441,7 +473,11 @@ export interface ActivityPage {
 
 export interface DashboardData {
   days: string[]
-  trend: { processed: number[]; needs_review: number[]; rejected: number[] }
+  /** Per day, oldest first: every sheet that came in (`uploaded`, by arrival),
+   *  those filed (`processed`), of those the ones held for review
+   *  (`needs_review`), and those set aside or failed (`rejected`). Older APIs
+   *  sent no `uploaded`. */
+  trend: { uploaded?: number[]; processed: number[]; needs_review: number[]; rejected: number[] }
   kpis: {
     documents_total: number; documents_week_ago: number
     processed_today: number; processed_yesterday: number
@@ -475,6 +511,7 @@ export interface DocumentFacets {
   sizes: { value: string; count: number }[]
   contractors: { value: string; count: number }[]
   revisions: { value: string; count: number }[]
+  sheets: { value: string; count: number }[]
   /** Who uploaded the latest revision: `value` is the username the `uploader`
    *  filter takes, `label` the name the Uploaded by column shows. */
   uploaders: { value: string; label: string; count: number }[]
@@ -513,6 +550,9 @@ export interface ExcelSheet {
   path_column: string | null
   /** The column headed priority / اولویت, if there is one. */
   priority_column: string | null
+  /** The column holding each file's folder, guessed when the path column holds
+   *  bare file names (a catalogue export keeps the two apart). */
+  folder_column?: string | null
 }
 
 export interface ExcelPreview {

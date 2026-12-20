@@ -104,35 +104,83 @@ describe('opening a sheet', () => {
   })
 })
 
-describe('filtering by reason', () => {
-  it('offers one filter per reason, with its count, in Persian', async () => {
+describe('the category row and the summary cards', () => {
+  it('offers «عدم وجود نقشه مهندسی (PDF)» as a category and no longer a row of reasons', async () => {
     renderPage()
     await screen.findByText('scan_1.png')
 
-    expect(filter(/کادر عنوان پیدا نشد/)).toHaveTextContent('۷')
-    expect(filter(/فیلد کلیدی ناخوانا/)).toHaveTextContent('۳')
+    expect(screen.queryByRole('group', { name: 'دلیل' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /کادر عنوان پیدا نشد/ })).not.toBeInTheDocument()
+    const category = screen.getByRole('group', { name: 'دسته' })
+    expect(within(category).getAllByRole('button').map(b => b.textContent))
+      .toEqual([expect.stringMatching(/همه/), expect.stringMatching(/مشکل کادر عنوان/),
+                expect.stringMatching(/شماره یا فیلد ناخوانا/), expect.stringMatching(/کنار گذاشته شده/),
+                expect.stringMatching(/خطا در پردازش/), expect.stringMatching(/عدم وجود نقشه مهندسی/)])
   })
 
-  it('choosing a reason asks for it from page one and explains what it means', async () => {
+  it('the PDF category filters by its reason, from page one, and «همه» clears it', async () => {
+    rejected.mockImplementation(((_p: number, _s: number, opts?: { reason?: string }) =>
+      answer([item(1, { dirty_reason: 'pdf_no_drawing' })], opts?.reason ? 4 : 10,
+             { ...BY_REASON, pdf_no_drawing: 4 })) as never)
     renderPage()
     await screen.findByText('scan_1.png')
+    expect(filter(/عدم وجود نقشه مهندسی/)).toHaveTextContent('۴')
 
-    await userEvent.click(filter(/فیلد کلیدی ناخوانا/))
-
+    await userEvent.click(filter(/عدم وجود نقشه مهندسی/))
     await waitFor(() => expect(rejected).toHaveBeenLastCalledWith(
-      1, 50, { reason: 'title_block_unreadable', category: undefined, q: '' }))
+      1, 50, { reason: 'pdf_no_drawing', category: undefined, q: '' }))
+    expect(filter(/عدم وجود نقشه مهندسی/)).toHaveAttribute('aria-pressed', 'true')
+
+    await userEvent.click(filter(/همه/))
+    await waitFor(() => expect(rejected).toHaveBeenLastCalledWith(
+      1, 50, { reason: undefined, category: undefined, q: '' }))
   })
 
-  it('"all" keeps counting everything while a reason is chosen', async () => {
+  it('«مشکل کادر عنوان» and «شماره یا فیلد ناخوانا» filter by their group, counted like their cards', async () => {
     renderPage()
     await screen.findByText('scan_1.png')
-    expect(filter(/همه/)).toHaveTextContent('۱۰')
+    const category = screen.getByRole('group', { name: 'دسته' })
+    // BY_REASON: 7 sheets with no title block, 3 with an unreadable key field.
+    expect(within(category).getByRole('button', { name: /مشکل کادر عنوان/ })).toHaveTextContent('۷')
+    expect(within(category).getByRole('button', { name: /شماره یا فیلد ناخوانا/ })).toHaveTextContent('۳')
 
-    await userEvent.click(filter(/کادر عنوان پیدا نشد/))
+    await userEvent.click(within(category).getByRole('button', { name: /مشکل کادر عنوان/ }))
     await waitFor(() => expect(rejected).toHaveBeenLastCalledWith(
-      1, 50, { reason: 'no_title_block', category: undefined, q: '' }))
+      1, 50, { reason: undefined, category: 'title_block', q: '' }))
+    expect(currentLocation()).toContain('category=title_block')
 
-    expect(filter(/همه/)).toHaveTextContent('۱۰')
+    await userEvent.click(within(category).getByRole('button', { name: /شماره یا فیلد ناخوانا/ }))
+    await waitFor(() => expect(rejected).toHaveBeenLastCalledWith(
+      1, 50, { reason: undefined, category: 'unreadable', q: '' }))
+  })
+
+  it('choosing a bucket drops the PDF filter: one category at a time', async () => {
+    renderPage()
+    await screen.findByText('scan_1.png')
+
+    await userEvent.click(filter(/عدم وجود نقشه مهندسی/))
+    await userEvent.click(filter(/خطا در پردازش/))
+
+    await waitFor(() => expect(rejected).toHaveBeenLastCalledWith(
+      1, 50, { reason: undefined, category: 'processing_error', q: '' }))
+  })
+
+  it('shows five cards: همه، کادر عنوان، ناخوانا، کنار گذاشته شده‌ها، خطا در پردازش', async () => {
+    rejected.mockReturnValue(ok({
+      total: 10, page: 1, page_size: 50, items: [item(1)],
+      by_reason: { no_title_block: 7, title_block_unreadable: 3 },
+      categories: { set_aside: 8, processing_error: 2 },
+    }) as never)
+    renderPage()
+    await screen.findByText('scan_1.png')
+
+    const cards = screen.getByTestId('rejected-summary')
+    expect(cards.children).toHaveLength(5)
+    expect(cards).toHaveTextContent('همه')
+    expect(cards).toHaveTextContent('مشکل کادر عنوان')
+    expect(cards).toHaveTextContent('شماره یا فیلد ناخوانا')
+    expect(cards).toHaveTextContent(/کنار گذاشته شده‌ها\s*۸/)
+    expect(cards).toHaveTextContent(/خطا در پردازش\s*۲/)
   })
 })
 

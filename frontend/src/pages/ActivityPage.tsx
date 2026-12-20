@@ -100,7 +100,7 @@ export default function ActivityPage() {
             </EmptyHeader>
           </Empty>
         ) : (
-          <ul className="m-0 flex list-none flex-col gap-4 p-0">
+          <ul className="list-scroll m-0 flex list-none flex-col gap-4 p-0">
             {items.map((entry, i) => {
               const line = describeActivity(entry)
               return (

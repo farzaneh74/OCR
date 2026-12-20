@@ -9,6 +9,18 @@
  */
 export const fa = (n: number) => n.toLocaleString('fa-IR')
 
+/**
+ * A drawing number as the panel shows it: its groups run together, with no
+ * dashes - "34-06-40-V-10-667" reads "340640V10667".
+ *
+ * Display only. The archive stores the number with its separators (it is the
+ * documents' natural key, the graph's and object storage's too), the server's
+ * searches match either form, and a corrected number typed without dashes is
+ * regrouped by the server - so nothing but the shown text changes here.
+ */
+export const plainNumber = (value: string | null | undefined): string =>
+  (value ?? '').replace(/[-‐-―−]/g, '')
+
 /** Latin digits, grouped - for drawing content and the left-to-right views. */
 export const num = (n: number) => n.toLocaleString('en-US')
 

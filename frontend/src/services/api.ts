@@ -2,7 +2,7 @@ import axios from 'axios'
 import type {
   ActivityPage, BrowseResult, DashboardData, DocumentDetail, DocumentFacets, ExcelPreview,
   ExcelSheet, IngestBatch, IssuesPageData, ModelDetail, ModelStatus, MonitoringOverview, MyActivity,
-  PaginatedDocuments, PaginatedFinalReview, PipelineWorker, QueueList, RejectedItem, Report,
+  PaginatedDocuments, PaginatedFinalReview, PipelineWorker, QueueList, RecentFile, RejectedItem, Report,
   ReportsSummary, ReportTarget, RevisionDetail, Run, RunDetail, RunsSummary, ServerDetail,
   ServicesSummary, SystemStats, TokenResponse, TreeResponse, TreeRoot, TreeSearchResult, User,
 } from '../types'
@@ -117,6 +117,7 @@ export interface DocumentQuery {
   revision?: string[]
   /** Usernames of who uploaded the latest revision, any of (the Uploaded by
    *  column's per-value filter). */
+  sheet?: string[]
   uploader?: string[]
   /** Latest-revision file formats ("pdf", "image"), any of (the Format
    *  column's per-value filter). */
@@ -203,28 +204,34 @@ export const ingestApi = {
   browse: (relative_path = '', page = 1, page_size = 50) =>
     api.get<BrowseResult>('/ingest/browse', { params: { relative_path, page, page_size } }),
   batches: () => api.get<IngestBatch[]>('/ingest/batches'),
+  /** The newest files, whatever became of each — set-aside ones included. */
+  recent: (limit = 20) => api.get<{ items: RecentFile[] }>('/ingest/recent', { params: { limit } }),
   excelInspect: (file: File) => {
     const form = new FormData()
     form.append('file', file)
     return api.post<{ filename: string; size: number; sheets: ExcelSheet[] }>('/ingest/excel/inspect', form)
   },
-  excelPreview: (file: File, sheet: string, column: string, header: boolean, priority?: ExcelPriority) => {
+  /** `folderColumn`: the column naming each bare file name's folder, if any. */
+  excelPreview: (file: File, sheet: string, column: string, header: boolean, priority?: ExcelPriority,
+    folderColumn?: string) => {
     const form = new FormData()
     form.append('file', file)
     form.append('sheet', sheet)
     form.append('column', column)
     form.append('header', String(header))
     appendPriority(form, priority)
+    if (folderColumn) form.append('folder_column', folderColumn)
     return api.post<ExcelPreview>('/ingest/excel/preview', form)
   },
   excelStart: (file: File, sheet: string, column: string, header: boolean, note?: string,
-    priority?: ExcelPriority) => {
+    priority?: ExcelPriority, folderColumn?: string) => {
     const form = new FormData()
     form.append('file', file)
     form.append('sheet', sheet)
     form.append('column', column)
     form.append('header', String(header))
     appendPriority(form, priority)
+    if (folderColumn) form.append('folder_column', folderColumn)
     if (note) form.append('note', note)
     return api.post<IngestBatch>('/ingest/excel', form)
   },
@@ -234,7 +241,7 @@ export const systemApi = {
   stats: () => api.get<SystemStats>('/system/stats'),
   dashboard: (days = 14) => api.get<DashboardData>('/system/dashboard', { params: { days } }),
   rejected: (page = 1, page_size = 50,
-             opts: { reason?: string; category?: 'set_aside' | 'processing_error'; q?: string } = {}) =>
+             opts: { reason?: string; category?: 'set_aside' | 'processing_error' | 'title_block' | 'unreadable'; q?: string } = {}) =>
     api.get<{
       total: number; page: number; page_size: number; by_reason: Record<string, number>
       categories?: { set_aside: number; processing_error: number }

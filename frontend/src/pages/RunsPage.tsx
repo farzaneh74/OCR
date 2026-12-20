@@ -12,7 +12,7 @@ import { Pager } from '@/components/pager'
 import { Pill } from '@/components/pill'
 import { Delta, StatTile } from '@/components/stat-tile'
 import { DrawingNumber } from '@/components/drawing-number'
-import { compact, fa, faDuration, faTime } from '@/lib/format'
+import { compact, fa, faDuration, faTime, plainNumber } from '@/lib/format'
 import { RUN_OUTCOMES } from '@/lib/labels'
 import { cn } from '@/lib/utils'
 import { runsApi, type RunQuery } from '../services/api'
@@ -158,7 +158,7 @@ export default function RunsPage() {
                 در این بازه اجرایی ثبت نشده است.
               </div>
             ) : (
-              <div className="overflow-x-auto border-t border-border">
+              <div className="list-scroll border-t border-border">
                 <table className="w-full text-[13px]">
                   <thead>
                     <tr className="bg-muted/50 text-[12px] text-muted-foreground">
@@ -178,7 +178,7 @@ export default function RunsPage() {
                           className="cursor-pointer border-t border-border hover:bg-muted/40">
                           <td className="px-4 py-3">
                             <DrawingNumber className="block max-w-[240px] truncate font-bold">
-                              {r.document_number || r.source_filename || r.revision_uuid.slice(0, 8)}
+                              {plainNumber(r.document_number) || r.source_filename || r.revision_uuid.slice(0, 8)}
                             </DrawingNumber>
                             <div className="text-[11.5px] text-muted-foreground">{fa(r.attempt)} تلاش · <span dir="ltr">#{r.id}</span></div>
                           </td>

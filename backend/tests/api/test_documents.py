@@ -216,6 +216,29 @@ def test_search_also_matches_the_number_the_contractor_and_the_item_numbers(
 
 
 @pytest.mark.integration
+def test_the_sheet_column_filters_and_lists_its_values_like_the_other_columns(
+        viewer_client, make_document):
+    """Sheet is a column of the archive table, so it has a per-value filter and
+    its values with counts, exactly as Rev., Size and Contractor do."""
+    make_document("34-04-01-M-U4-501", sheet_number="001")
+    make_document("34-04-01-M-U4-502", sheet_number="B01")
+    make_document("34-04-01-M-U4-503", sheet_number="B01")
+    make_document("34-04-01-M-U4-504")          # a drawing with no sheet number
+
+    one = viewer_client.get(DOCUMENTS, params={"sheet": "B01"}).json()
+    either = viewer_client.get(DOCUMENTS, params={"sheet": ["001", "B01"]}).json()
+    none = viewer_client.get(DOCUMENTS, params={"sheet": "999"}).json()
+    facets = viewer_client.get(f"{DOCUMENTS}/facets").json()
+
+    assert sorted(i["sheet_number"] for i in one["items"]) == ["B01", "B01"]
+    assert one["total"] == 2
+    assert either["total"] == 3
+    assert none["total"] == 0
+    # Most common first; documents with no sheet have nothing to pick.
+    assert facets["sheets"] == [{"value": "B01", "count": 2}, {"value": "001", "count": 1}]
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("typed", [
     "34-02-08-K-80-588",   # as it is printed, with the separators
     "340208K80588",        # run together, the way it is often typed
@@ -302,6 +325,37 @@ def _file_latest(db, doc, revision):
     doc.latest_revision_id = revision.id
     doc.latest_revision_code = revision.revision_code
     db.commit()
+
+
+@pytest.mark.integration
+def test_the_format_column_filters_by_file_extension_and_always_lists_the_five(
+        viewer_client, db, make_document, make_revision):
+    """Format is the extension of the latest sheet: tif, tiff, png, pdf, dwg, in
+    that order and each with a count, a zero included. «tif» does not take
+    «tiff» files with it, and an extension matches in any case."""
+    names = {"501": "a.TIF", "502": "b.tif", "503": "c.tiff", "504": "d.png", "505": "e.pdf"}
+    for tail, name in names.items():
+        doc = make_document(f"34-04-01-M-U4-{tail}")
+        rev = make_revision(doc, source_filename=name,
+                            source_format="pdf" if name.endswith(".pdf") else "image")
+        _file_latest(db, doc, rev)
+
+    def numbers(*formats):
+        body = viewer_client.get(DOCUMENTS, params={"format": list(formats)}).json()
+        return sorted(i["full_number"][-3:] for i in body["items"])
+
+    assert numbers("tif") == ["501", "502"]
+    assert numbers("tiff") == ["503"]
+    assert numbers("png", "pdf") == ["504", "505"]
+    assert numbers("dwg") == []
+    # A link from before the column listed extensions still works.
+    assert numbers("image") == ["501", "502", "503", "504"]
+
+    facets = viewer_client.get(f"{DOCUMENTS}/facets").json()
+    assert facets["formats"] == [
+        {"value": "tif", "count": 2}, {"value": "tiff", "count": 1},
+        {"value": "png", "count": 1}, {"value": "pdf", "count": 1}, {"value": "dwg", "count": 0},
+    ]
 
 
 @pytest.mark.integration

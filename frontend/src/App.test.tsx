@@ -20,7 +20,7 @@ vi.mock('./services/api', () => {
     },
     documentsApi: { list: vi.fn(pending), facets: vi.fn(pending), get: vi.fn(pending) },
     treeApi: { root: vi.fn(pending), browse: vi.fn(pending), search: vi.fn(pending) },
-    ingestApi: { batches: vi.fn(pending), browse: vi.fn(pending) },
+    ingestApi: { batches: vi.fn(pending), browse: vi.fn(pending), recent: vi.fn(pending), modelStatus: vi.fn(pending) },
     usersApi: { list: vi.fn(pending), activity: vi.fn(pending) },
     reportsApi: { summary: vi.fn(pending), mine: vi.fn(pending), targets: vi.fn(pending), list: vi.fn(pending) },
     monitoringApi: { overview: vi.fn(pending) },

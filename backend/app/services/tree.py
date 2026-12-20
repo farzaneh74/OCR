@@ -93,14 +93,22 @@ def search_paths(db: Session, q: str, limit: int = 60) -> list[dict]:
     needle = f"%{q.strip()}%"
     columns = [getattr(Document, column) for _, column, _ in LEVELS]
 
+    clauses = [
+        Document.full_number.ilike(needle),
+        Document.description.ilike(needle),
+        Document.contractor.ilike(needle),
+        cast(Document.item_numbers, String).ilike(needle),
+    ]
+    # The panel shows drawing numbers without their dashes (340208K80588) while
+    # they are stored with them (34-02-08-K-80-588): match the number with its
+    # dashes stripped too, so either form finds the branch.
+    compact = q.strip().replace("-", "")
+    if compact:
+        clauses.append(func.replace(Document.full_number, "-", "").ilike(f"%{compact}%"))
+
     stmt = (
         select(*columns, func.count(Document.id).label("hits"))
-        .where(or_(
-            Document.full_number.ilike(needle),
-            Document.description.ilike(needle),
-            Document.contractor.ilike(needle),
-            cast(Document.item_numbers, String).ilike(needle),
-        ))
+        .where(or_(*clauses))
         .group_by(*columns)
         .order_by(func.count(Document.id).desc())
         .limit(limit)

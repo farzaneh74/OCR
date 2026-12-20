@@ -10,9 +10,11 @@ import type { ExcelPreview, ExcelSheet } from '../types'
    of which only the chosen priorities are read. */
 
 vi.mock('../services/api', () => ({
-  // The page's recent-files panel asks for the latest documents on mount.
-  documentsApi: { list: vi.fn(() => Promise.resolve({ data: { total: 0, page: 1, page_size: 20, items: [] } })) },
   ingestApi: {
+    // The page's recent-files panel asks for the latest files on mount, and
+    // its banner whether the models are up.
+    recent: vi.fn(() => Promise.resolve({ data: { items: [] } })),
+    modelStatus: vi.fn(() => Promise.resolve({ data: { ready: true, ocr: { up: true }, llm: { up: true }, message: null } })),
     browse: vi.fn(),
     excelInspect: vi.fn(), excelPreview: vi.fn(), excelStart: vi.fn(),
   },
@@ -91,12 +93,34 @@ describe('Excel import by priority', () => {
     await waitFor(() => expect(lastPreviewPriority()).toEqual({ column: 'D', levels: [1, 2] }))
   })
 
+  it('a list with bare file names reads them inside the folder column the server found', async () => {
+    api.excelInspect.mockReturnValue(ok({ filename: 'Priority1-PU05.xlsx', size: 10, sheets: [sheet({
+      path_column: 'B', folder_column: 'Q', priority_column: null,
+      columns: [{ letter: 'B', header: 'filename' }, { letter: 'Q', header: 'folder_name' },
+                { letter: 'T', header: 'device_id' }],
+    })] }) as never)
+    await openWorkbook()
+
+    expect(screen.getByRole('combobox', { name: 'ستون پوشه' })).toHaveValue('Q')
+    await waitFor(() => expect(api.excelPreview.mock.lastCall![5]).toBe('Q'))
+    await userEvent.click(await screen.findByRole('button', { name: /شروع پردازش ۱ فایل/ }))
+    expect(api.excelStart.mock.lastCall![6]).toBe('Q')
+  })
+
+  it('the folder column can be turned off, and then is not sent', async () => {
+    api.excelInspect.mockReturnValue(ok({ filename: 'l.xlsx', size: 10, sheets: [sheet({ folder_column: 'B' })] }) as never)
+    await openWorkbook()
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'ستون پوشه' }), '')
+    await waitFor(() => expect(api.excelPreview.mock.lastCall![5]).toBeUndefined())
+  })
+
   it('starts the import with the column and the priorities chosen', async () => {
     await openWorkbook()
     await userEvent.click(await screen.findByRole('button', { name: /شروع پردازش ۱ فایل/ }))
 
     expect(api.excelStart).toHaveBeenCalledWith(
-      expect.any(File), 'Unit-34', 'C', true, undefined, { column: 'D', levels: [1] })
+      expect.any(File), 'Unit-34', 'C', true, undefined, { column: 'D', levels: [1] }, undefined)
   })
 
   it('"all rows" reads every row, and the priority choices go away', async () => {

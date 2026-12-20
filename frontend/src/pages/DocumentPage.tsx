@@ -23,7 +23,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { DrawingNumber } from '@/components/drawing-number'
 import { Pill } from '@/components/pill'
-import { enDate, num } from '@/lib/format'
+import { enDate, num, plainNumber } from '@/lib/format'
 import { errorMessage } from '@/lib/errors'
 import { DOCUMENT_FIELD_LABELS, mergeHistory } from '@/lib/history'
 import { useIsAdmin, useIsSuperadmin } from '@/lib/roles'
@@ -195,7 +195,12 @@ export default function DocumentPage() {
     const tb = data.latest?.title_block
     const ts = data.latest?.text_structured
     const draft: Draft = {
-      meta: Object.fromEntries(META_FIELDS.map(f => [f.key, String(tb?.[f.key] ?? '')])),
+      /* The drawing number is shown - and edited - without its dashes, like
+         everywhere else in the panel. The server puts the separators back in
+         place whichever way it is typed (normalize_drawing_number), so an
+         untouched number is not a change and a corrected one files the same. */
+      meta: Object.fromEntries(META_FIELDS.map(f => [f.key,
+        f.key === 'drawing_number' ? plainNumber(String(tb?.[f.key] ?? '')) : String(tb?.[f.key] ?? '')])),
       items: (tb?.item_number ?? []).join(', '),
       revisionRows: [...(ts?.revision_list ?? [])],
       bomRows: [...(ts?.bill_of_material ?? [])],
@@ -365,7 +370,12 @@ export default function DocumentPage() {
 
   const rev = doc.latest
   const openWarnings = rev?.open_warning_count ?? 0
-  const narrowFields = META_FIELDS.filter(f => !f.wide)
+  /* The first row is the sheet's identity; the second starts with the file name,
+     so the name the scan was uploaded under sits right under the drawing number
+     the OCR read from it. Contractor moved to where the file name was. */
+  const SECOND_ROW = ['issue', 'contractor']
+  const firstRowFields = META_FIELDS.filter(f => !f.wide && !SECOND_ROW.includes(f.key))
+  const secondRowFields = SECOND_ROW.map(k => META_FIELDS.find(f => f.key === k)!)
   const wideFields = META_FIELDS.filter(f => f.wide)
   const infoCount = isSuperadmin ? (rev?.warnings.filter(w => w.severity === 'info').length ?? 0) : 0
   const warningCount = rev?.warnings.filter(w => w.severity === 'warning').length ?? 0
@@ -396,7 +406,8 @@ export default function DocumentPage() {
           /* `dir="auto"`: a title or a contractor may still be Persian on an
              older sheet. The title keeps its line breaks. */
           <span dir="auto" className={cn('inline-block', f.mono && 'code', f.wide && 'whitespace-pre-line')}>
-            {f.key === 'contractor' ? meta[f.key].toUpperCase() : meta[f.key]}
+            {f.key === 'contractor' ? meta[f.key].toUpperCase()
+              : f.key === 'drawing_number' ? plainNumber(meta[f.key]) : meta[f.key]}
           </span>
         ) : (
           <span className="font-normal text-muted-foreground">—</span>
@@ -425,14 +436,22 @@ export default function DocumentPage() {
 
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <DrawingNumber className="text-[18px] font-bold">{doc.display_number || doc.full_number}</DrawingNumber>
+            {/* The file is the main title; the drawing number the OCR read sits
+                under it, the same order the lists use. */}
+            {rev?.source_filename
+              ? <span dir="ltr" title={rev.source_filename} className="code max-w-[480px] truncate text-[18px] font-bold">{rev.source_filename}</span>
+              : <DrawingNumber className="text-[18px] font-bold">{plainNumber(doc.full_number)}</DrawingNumber>}
             {rev?.is_edited && (
               <Pill tone="purple">{rev.edited_by ? `Corrected by ${rev.edited_by}` : 'Corrected by a user'}</Pill>
             )}
             {editing && <Pill tone="primary">Editing</Pill>}
           </div>
-          <div dir="auto" className="max-w-[480px] truncate text-[12.5px] text-muted-foreground">
-            {doc.description || 'No title'}
+          <div className="flex max-w-[480px] items-center gap-2 text-[12.5px] text-muted-foreground">
+            {rev?.source_filename && (
+              <span className="shrink-0">Drawing no. <DrawingNumber className="font-semibold text-foreground">{plainNumber(doc.full_number)}</DrawingNumber></span>
+            )}
+            {rev?.source_filename && <span aria-hidden>·</span>}
+            <span dir="auto" className="truncate">{doc.description || 'No title'}</span>
           </div>
         </div>
 
@@ -598,7 +617,7 @@ export default function DocumentPage() {
               hint={rev?.image_width && rev.image_height
                 ? <span className="ms-auto">Original size: {num(rev.image_width)} × {num(rev.image_height)} px</span> : undefined}>
               <div className="border-t border-border">
-                <DrawingViewer src={rev?.image_url ?? null} alt={doc.full_number}
+                <DrawingViewer src={rev?.image_url ?? null} alt={plainNumber(doc.full_number)}
                   width={rev?.image_width} height={rev?.image_height} />
               </div>
               {rev?.rotated_degrees_cw ? (
@@ -611,8 +630,10 @@ export default function DocumentPage() {
 
             {/* ── Drawing information ───────────────────────────────── */}
             <Card id="metadata" title="Drawing information" hint="Read from the drawing's title block">
-              <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-px border-t border-border bg-border">
-                {narrowFields.map(metaCell)}
+              {/* Five columns once there is room for them, so the file name is
+                  always under the drawing number on a desktop screen. */}
+              <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-px border-t border-border bg-border xl:grid-cols-5">
+                {firstRowFields.map(metaCell)}
                 {/* The name the scan was uploaded under — read only, and not one
                     of META_FIELDS: those are sent back as the title block. */}
                 <div className="bg-card px-5 py-3.5">
@@ -625,6 +646,7 @@ export default function DocumentPage() {
                     )}
                   </dd>
                 </div>
+                {secondRowFields.map(metaCell)}
                 {/* Who uploaded this sheet — read from the ingest batch, not the
                     title block. */}
                 <div className="bg-card px-5 py-3.5">
@@ -779,13 +801,13 @@ function ReferenceTable({ rows }: { rows: ReferenceRow[] }) {
           <tr key={i} className="border-t border-border align-top">
             <td className="px-5 py-3 font-bold">
               {r.document_uuid
-                ? <Link to={`/documents/${r.document_uuid}`} className="text-primary hover:underline"><DrawingNumber>{r.drawing_number}</DrawingNumber></Link>
-                : <DrawingNumber>{r.drawing_number || '—'}</DrawingNumber>}
+                ? <Link to={`/documents/${r.document_uuid}`} className="text-primary hover:underline"><DrawingNumber>{plainNumber(r.drawing_number)}</DrawingNumber></Link>
+                : <DrawingNumber>{plainNumber(r.drawing_number) || '—'}</DrawingNumber>}
               {r.drawing_number_status === 'invalid' && (
                 <div className="mt-0.5 text-[11.5px] font-normal text-warning-text">This reference does not match the numbering standard</div>
               )}
             </td>
-            <td className="px-4 py-3 text-muted-foreground"><DrawingNumber>{r.drawing_number_raw || '—'}</DrawingNumber></td>
+            <td className="px-4 py-3 text-muted-foreground"><DrawingNumber>{plainNumber(r.drawing_number_raw) || '—'}</DrawingNumber></td>
             <td className="px-4 py-3" dir="auto">{r.description || '—'}</td>
             <td className="px-5 py-3 text-end">
               {r.in_archive === false && <Pill tone="neutral">Not imported yet</Pill>}

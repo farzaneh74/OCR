@@ -52,6 +52,15 @@ beforeEach(() => {
 })
 
 describe('a sheet on its pipeline-log page', () => {
+  it('is titled by its file name, with the extracted drawing number beneath, without dashes', async () => {
+    renderDetail({ item: item({ document_number: '34-04-01-M-U4-501-032', display_number: '34-04-01-M-U4-501' }) })
+
+    const header = (await screen.findAllByText('sheet.tif')).map(el => el.closest('header')).find(Boolean)!
+    expect(header.querySelector('.font-bold')).toHaveTextContent('sheet.tif')
+    expect(header).toHaveTextContent('شماره نقشه 340401MU4501032')
+    expect(header).not.toHaveTextContent('34-04-01')
+  })
+
   it('shows the scan and the recorded warnings when handed the item', async () => {
     renderDetail({ item: item() })
 

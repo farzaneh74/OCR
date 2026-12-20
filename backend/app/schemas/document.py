@@ -206,6 +206,11 @@ class DocumentListItem(BaseModel):
     # The drawing number as read from the latest revision's file name
     # (FSS/NSC/WCS stripped, formatted). Display only; None when none.
     display_number: str | None = None
+    # The drawing number the OCR read from the title block, without the sheet -
+    # shown under the file name in the archive's list. The archive's own key.
+    drawing_number_core: str | None = None
+    # The name the latest revision was uploaded under - the list's main title.
+    source_filename: str | None = None
     # Who uploaded the latest revision (the ingest batch's creator), or None.
     uploaded_by: str | None = None
     # Who last corrected the latest revision by hand, or None.
@@ -251,6 +256,12 @@ class FinalReviewDocument(BaseModel):
     full_number: str
     # The drawing number read from the latest revision's file name (display only).
     display_number: str | None = None
+    # The drawing number and sheet the OCR read from the title block, and the
+    # name the latest revision was uploaded under: the card's title is the file
+    # name, with the extracted number and its sheet under it.
+    drawing_number_core: str | None = None
+    sheet_number: str = ""
+    source_filename: str | None = None
     description: str | None = None
     # Mirrors Document.latest_revision_code: the revision marked `is_latest` in
     # `revisions`, kept here so a caller need not scan the list to find it.

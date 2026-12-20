@@ -13,9 +13,10 @@ import { Spinner } from '@/components/ui/spinner'
 import { Pill, type Tone } from '@/components/pill'
 import { DrawingNumber } from '@/components/drawing-number'
 import DrawingViewer from '../components/DrawingViewer'
-import { faAgo } from '@/lib/format'
+import { faAgo, plainNumber } from '@/lib/format'
 import { REASONS, reasonLabel } from '@/lib/labels'
 import { warningTitle } from '@/lib/warnings'
+import { useBackToList } from '../hooks/useReturnToItem'
 import type { IssueItem } from '../types'
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -43,6 +44,8 @@ export default function IssueDetailPage() {
   const [item, setItem] = useState<IssueItem | null>(passed ?? null)
   const [loading, setLoading] = useState(!passed)
   const [busy, setBusy] = useState(false)
+  // Back to the list on the page it was opened from, not its first page.
+  const { back, leave } = useBackToList('/issues')
 
   useEffect(() => {
     if (passed && passed.uuid === uuid) { setItem(passed); return }
@@ -60,13 +63,13 @@ export default function IssueDetailPage() {
     try {
       await documentsApi.retryRevision(item.uuid)
       toast.success('سند دوباره در صف پردازش قرار گرفت')
-      navigate('/issues')
+      leave()
     } catch {
       toast.error('ارسال مجدد ناموفق بود')
     } finally {
       setBusy(false)
     }
-  }, [item, navigate])
+  }, [item, leave])
 
   if (loading) {
     return (
@@ -88,7 +91,7 @@ export default function IssueDetailPage() {
           <EmptyDescription>ممکن است پردازش دوباره‌اش موفق بوده و دیگر در این فهرست نباشد.</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button variant="outline" onClick={() => navigate('/issues')}>بازگشت به فهرست</Button>
+          <Button variant="outline" onClick={back}>بازگشت به فهرست</Button>
         </EmptyContent>
       </Empty>
     )
@@ -101,18 +104,21 @@ export default function IssueDetailPage() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-card px-6 py-3">
-        <Button variant="ghost" size="icon" aria-label="بازگشت" onClick={() => navigate('/issues')}>
+        <Button variant="ghost" size="icon" aria-label="بازگشت" onClick={back}>
           <ArrowRight />
         </Button>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <DrawingNumber className="truncate text-[17px] font-bold">
-              {item.display_number || item.document_number || item.source_filename || '—'}
-            </DrawingNumber>
+            <span dir="ltr" title={item.source_filename ?? undefined} className="code truncate text-[17px] font-bold">
+              {item.source_filename || plainNumber(item.display_number || item.document_number) || '—'}
+            </span>
             <Pill tone={cat.tone}>{cat.label}</Pill>
           </div>
-          <div dir="ltr" className="truncate text-start text-[12px] text-muted-foreground">
-            {item.source_filename || '—'}
+          <div className="truncate text-[12px] text-muted-foreground">
+            شماره نقشه{' '}
+            <DrawingNumber className="font-semibold text-foreground">
+              {plainNumber(item.document_number || item.display_number) || '—'}
+            </DrawingNumber>
           </div>
         </div>
         <div className="ms-auto flex items-center gap-2">

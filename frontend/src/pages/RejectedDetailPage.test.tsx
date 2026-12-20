@@ -48,6 +48,15 @@ beforeEach(() => {
 })
 
 describe('a set-aside sheet on its own page', () => {
+  it('is titled by its file name, with the drawing number read from it beneath', async () => {
+    renderDetail({ item: item({ display_number: '34-04-01-M-U4-501' }) })
+
+    const header = (await screen.findAllByText('scan_1.png'))
+      .map(el => el.closest('header')).find(Boolean)!
+    expect(header.querySelector('.font-bold')).toHaveTextContent('scan_1.png')
+    expect(header).toHaveTextContent('شماره نقشه 340401MU4501')
+  })
+
   it('shows the scan, the reason and the detail when handed the item', async () => {
     renderDetail({ item: item() })
 

@@ -251,6 +251,61 @@ def list_batches(
     return [IngestBatchOut.model_validate(b) for b in rows]
 
 
+@router.get("/recent", summary="The most recently added files, whatever became of them")
+def recent_files(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+    limit: int = Query(20, ge=1, le=200),
+):
+    """«آخرین فایل‌ها» on the ingest page: the newest sheets, one row per file.
+
+    Read off the revisions rather than the documents, so a file the pipeline set
+    aside (کنار گذاشته شده) or failed on - which never becomes a document, and so
+    never reached the archive's list - is listed beside the processed ones, as is
+    a file still waiting in the queue. Reading is open to every signed-in role,
+    like the rest of what the archive shows.
+    """
+    from app.models.document import Document
+    from app.pipeline.core import display_number_from_filename
+
+    rows = db.execute(
+        select(Revision, Document)
+        .outerjoin(Document, Document.id == Revision.document_id)
+        .order_by(desc(Revision.created_at), desc(Revision.id))
+        .limit(limit)
+    ).all()
+
+    items = []
+    for revision, document in rows:
+        title_block = revision.title_block or {}
+        # A filed sheet's number is its document's; a set-aside one may still
+        # have had a number read before it was put aside.
+        number = (document.drawing_number_core if document is not None else None) \
+            or title_block.get("drawing_number_core") or title_block.get("drawing_number") or None
+        sheet = (document.sheet_number if document is not None else None) \
+            or title_block.get("sheet_number") or ""
+        items.append({
+            "uuid": revision.uuid,
+            "document_uuid": document.uuid if document is not None else None,
+            "full_number": document.full_number if document is not None else None,
+            "drawing_number": str(number) if number else None,
+            "sheet_number": str(sheet),
+            "display_number": display_number_from_filename(revision.source_filename) or None,
+            "source_filename": revision.source_filename,
+            "source_format": revision.source_format or "image",
+            "description": title_block.get("description") or None,
+            "revision_code": revision.revision_code,
+            "status": str(revision.status.value if hasattr(revision.status, "value")
+                          else revision.status),
+            "dirty_reason": revision.dirty_reason,
+            "is_edited": bool(revision.is_edited),
+            "warning_count": revision.open_warning_count or 0,
+            "created_at": revision.created_at,
+            "updated_at": revision.updated_at,
+        })
+    return {"items": items}
+
+
 @router.get("/batches/{batch_uuid}", response_model=IngestBatchOut, summary="One ingest run")
 def get_batch(
     batch_uuid: str,
@@ -467,6 +522,45 @@ def _guess_path_column(rows: list[tuple], header: bool) -> int | None:
     return best
 
 
+_FOLDER_HEADER_RE = re.compile(r"folder|directory|\bdir\b|پوشه", re.I)
+
+
+def _looks_like_folder(value: object) -> bool:
+    text = str(value or "").strip().strip('"')
+    return bool(re.search(r"[\\/]", text)) and Path(text.rstrip("\\/")).suffix.lower() \
+        not in settings.ingest_suffixes
+
+
+def _guess_folder_column(rows: list[tuple], header: bool, path_column: int | None) -> int | None:
+    """The column that holds each file's folder, when the path column holds bare
+    file names - a list exported from a file catalogue keeps them apart
+    ("FSS340580EHA850.pdf" in one column, "E:\\PDF rar extract combined\\" in
+    another). None when the path column already carries folders, or no column
+    reads as one."""
+    if path_column is None:
+        return None
+    body = (rows[1:] if header else rows)[:50]
+    names = [str(r[path_column]) for r in body if path_column < len(r) and r[path_column]]
+    if not names or any(re.search(r"[\\/]", n) for n in names):
+        return None
+    first = rows[0] if header and rows else ()
+    best, best_score = None, 0.0
+    width = max((len(r) for r in rows[:200]), default=0)
+    for c in range(width):
+        if c == path_column:
+            continue
+        values = [r[c] for r in body if c < len(r) and r[c] not in (None, "")]
+        folders = [v for v in values if _looks_like_folder(v)]
+        if not values or len(folders) * 2 < len(values):
+            continue
+        depth = sum(len([p for p in re.split(r"[\\/]+", str(v)) if p]) for v in folders) / len(folders)
+        named = bool(c < len(first) and first[c] and _FOLDER_HEADER_RE.search(str(first[c])))
+        score = depth + (100 if named else 0)
+        if score > best_score:
+            best, best_score = c, score
+    return best
+
+
 @router.post("/excel/inspect", summary="The sheets and columns of a workbook")
 async def excel_inspect(
     file: UploadFile = File(...),
@@ -479,12 +573,14 @@ async def excel_inspect(
         width = max((len(r) for r in rows[:200]), default=0)
         first = rows[0] if rows else ()
         guess = _guess_path_column(rows, header=True)
+        folder = _guess_folder_column(rows, header=True, path_column=guess)
         sheets.append({
             "name": name, "rows": len(rows),
             "columns": [{"letter": _column_letter(i),
                          "header": (str(first[i]) if i < len(first) and first[i] is not None
                                     else "")} for i in range(width)],
             "path_column": _column_letter(guess) if guess is not None else None,
+            "folder_column": _column_letter(folder) if folder is not None else None,
             "priority_column": _column_letter(prio) if (
                 prio := _guess_priority_column(first)) is not None else None,
         })
@@ -550,7 +646,8 @@ def _priority_filter(priority_column: str | None, priorities: str | None):
 
 
 def _listed(rows: list[tuple], column: str, header: bool,
-            priority_column: str | None = None, priorities: str | None = None):
+            priority_column: str | None = None, priorities: str | None = None,
+            folder_column: str | None = None):
     """(row number, cells, path as written, path under the root or None,
     priority, skipped, unsupported).
 
@@ -561,9 +658,14 @@ def _listed(rows: list[tuple], column: str, header: bool,
     INGEST_SUFFIXES - a .dwg, .txt, .xlsx): the row is shown in the preview but
     excluded from the import, the same rule the folder picker and the manual
     upload follow. A skipped or unsupported row never resolves to a path, so
-    neither is ever queued."""
+    neither is ever queued.
+
+    With `folder_column`, a bare file name is read inside the folder that
+    column names on the same row, so a list that keeps the two apart still
+    finds its sheets. A name that already carries a folder is read as written."""
     root = _ingest_root()
     c = _column_index(column)
+    f = _column_index(folder_column) if (folder_column or "").strip() else None
     p, wanted = _priority_filter(priority_column, priorities)
     start = 1 if header else 0
     for n, row in enumerate(rows[start:], start=start + 1):
@@ -571,13 +673,17 @@ def _listed(rows: list[tuple], column: str, header: bool,
         if written is None or str(written).strip() == "":
             continue
         text = str(written).strip()
+        folder = row[f] if f is not None and f < len(row) else None
+        if folder not in (None, "") and not re.search(r"[\\/]", text):
+            text = (str(folder).strip().strip('"').rstrip("\\/") + "\\"
+                    + text.strip('"').strip())
         priority = _priority_of(row[p]) if p is not None and p < len(row) else None
         skipped = p is not None and wanted is not None and priority not in wanted
         # Judged from the written name, with the same quote/space trim the
         # resolver uses, before any disk access - a format the pipeline cannot
         # read is excluded whether or not the file happens to exist.
         unsupported = Path(text.strip('"').strip()).suffix.lower() not in settings.ingest_suffixes
-        resolved = None if (skipped or unsupported) else _resolve_listed_path(root, written)
+        resolved = None if (skipped or unsupported) else _resolve_listed_path(root, text)
         yield (n, row, text, resolved, priority, skipped, unsupported)
 
 
@@ -589,6 +695,7 @@ async def excel_preview(
     header: bool = Form(True),
     priority_column: str | None = Form(None),
     priorities: str | None = Form(None),
+    folder_column: str | None = Form(None),
     _: User = Depends(require_admin_or_above),
 ):
     book = await _workbook(file)
@@ -601,7 +708,7 @@ async def excel_preview(
     # choice is made looking at what the list holds.
     counts = {str(i): 0 for i in PRIORITIES} | {"none": 0}
     for n, row, written, resolved, priority, skip, unsup in _listed(
-            rows, column, header, priority_column, priorities):
+            rows, column, header, priority_column, priorities, folder_column):
         if priority_column:
             counts[str(priority) if priority else "none"] += 1
         if skip:
@@ -637,6 +744,7 @@ async def excel_ingest(
     header: bool = Form(True),
     priority_column: str | None = Form(None),
     priorities: str | None = Form(None),
+    folder_column: str | None = Form(None),
     note: str | None = Form(None),
     db: Session = Depends(get_db),
     user: User = Depends(require_admin_or_above),
@@ -644,8 +752,13 @@ async def excel_ingest(
     _require_models_up()      # guide §2.5: don't queue work while the models are down
     book = await _workbook(file)
     rows = _sheet_rows(book, sheet)
-    entries = list(dict.fromkeys(
-        r for _, _, _, r, _, _, _ in _listed(rows, column, header, priority_column, priorities) if r))
+    # Every version of a drawing queued back to back, so each drawing is
+    # complete in «اسناد بازنگری نهایی» soon after its first file is read
+    # rather than at the end of the whole list. See app/services/ingest_order.py.
+    from app.services.ingest_order import group_versions
+    entries = group_versions(list(dict.fromkeys(
+        r for _, _, _, r, _, _, _ in _listed(
+            rows, column, header, priority_column, priorities, folder_column) if r)))
     if not entries:
         raise UnprocessableError(
             "None of the rows asked for has a path that is in the archive"

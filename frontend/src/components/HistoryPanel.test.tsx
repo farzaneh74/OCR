@@ -50,7 +50,7 @@ describe('the history', () => {
     await userEvent.click(list.getByRole('button', { name: 'Changes' }))
 
     expect(screen.getByText(/Drawing number:/).closest('li')).toHaveTextContent(
-      'Drawing number: before: 34-04-01-M-U4-5O1 → , after: 34-04-01-M-U4-501')
+      'Drawing number: before: 340401MU45O1 → , after: 340401MU4501')
     expect(screen.getByText(/Bill of material:/).closest('li')).toHaveTextContent(
       'Bill of material: before: 1 row → , after: 2 rows')
   })

@@ -189,17 +189,19 @@ def list_documents(
     size: list[str] = Query(default=[], description="Sheet sizes, any of"),
     contractor: list[str] = Query(default=[], description="Contractors, any of"),
     revision: list[str] = Query(default=[], description="Latest revision codes, any of"),
+    sheet: list[str] = Query(default=[], description="Sheet numbers, any of"),
     uploader: list[str] = Query(
         default=[], description="Usernames of who uploaded the latest revision, any of"),
     format: list[str] = Query(
-        default=[], description="Latest revision file formats (pdf, image), any of"),
+        default=[], description="Latest revision file extensions (tif, tiff, png, pdf, "
+                                "dwg), any of. `image` still selects every non-PDF sheet."),
     edited: bool | None = Query(None, description="Latest revision corrected by hand"),
     multi_revision: bool | None = Query(None, description="More than one revision"),
     untitled: bool | None = Query(None, description="No title was read"),
 ):
     stmt = _filtered(select(Document), path=path, q=q, has_warnings=has_warnings,
                      attention=attention, size=size, contractor=contractor, revision=revision,
-                     uploader=uploader, format=format, edited=edited,
+                     sheet=sheet, uploader=uploader, format=format, edited=edited,
                      multi_revision=multi_revision, untitled=untitled)
 
     total = db.execute(
@@ -237,6 +239,7 @@ def list_documents(
         item.is_edited = bool(is_edited)
         item.status = str(status) if status else None
         item.display_number = display_number_from_filename(source_filename) or None
+        item.source_filename = source_filename
         item.uploaded_by = uploaded_by
         item.edited_by = edited_by
         item.source_format = source_format or "image"
@@ -245,6 +248,32 @@ def list_documents(
     return PaginatedDocuments(
         total=total, page=page, page_size=page_size, items=items,
     )
+
+
+# The file formats the archive's Format column filters by, in the order it lists
+# them: the extension of the file each document's latest sheet was uploaded as.
+# DWG cannot be read by the pipeline, so it is offered for completeness and will
+# count none until such a file is ever filed.
+FILE_FORMATS = ("tif", "tiff", "png", "pdf", "dwg")
+
+
+def _extension_is(ext: str):
+    """The latest revision's file name ends in `.ext`, in any case."""
+    return func.lower(Revision.source_filename).like(f"%.{ext.lower()}")
+
+
+def _format_where(values):
+    """A predicate for the Format column's filter. A value is a file extension;
+    `image` (what links made before the column listed extensions carry) still
+    means every sheet that is not a PDF."""
+    clauses = []
+    for value in values:
+        value = (value or "").strip().lower().lstrip(".")
+        if value == "image":
+            clauses.append(Revision.source_format == "image")
+        elif value:
+            clauses.append(_extension_is(value))
+    return or_(*clauses) if clauses else None
 
 
 def _attention_where(attention: str):
@@ -274,8 +303,8 @@ def _attention_where(attention: str):
 
 
 def _filtered(stmt, *, path, q, has_warnings, attention=None, size=(), contractor=(),
-              revision=(), uploader=(), format=(), edited=None, multi_revision=None,
-              untitled=None):
+              revision=(), sheet=(), uploader=(), format=(), edited=None,
+              multi_revision=None, untitled=None):
     """The archive's filters, shared by the list and its facets."""
     if path:
         stmt = apply_path(stmt, path[: len(LEVELS)])
@@ -326,10 +355,14 @@ def _filtered(stmt, *, path, q, has_warnings, attention=None, size=(), contracto
         stmt = stmt.where(func.lower(Document.contractor).in_([c.lower() for c in contractor]))
     if revision:
         stmt = stmt.where(Document.latest_revision_code.in_(revision))
+    if sheet:
+        stmt = stmt.where(Document.sheet_number.in_(sheet))
     if format:
-        # The latest revision's file kind. Joined above like every other
+        # The latest revision's file extension. Joined above like every other
         # revision-level filter, so this cannot change the row count.
-        stmt = stmt.where(Revision.source_format.in_(format))
+        where = _format_where(format)
+        if where is not None:
+            stmt = stmt.where(where)
     if uploader:
         # The uploader is the creator of the latest revision's ingest batch. A
         # subquery rather than a join: the list joins the batch and the user
@@ -390,18 +423,15 @@ def document_facets(
         .order_by(func.count().desc(), User.username)
     ).all()
 
-    # The file kind of each document's latest revision: "pdf" / "image". Lives on
-    # the revision, so it is counted off the joined latest one rather than with
-    # `values()`, which groups by a Document column.
-    format_rows = db.execute(
-        select(Revision.source_format, func.count())
+    # How many documents' latest sheet has each of the Format column's extensions.
+    # Every one is listed, a zero included, so the filter always offers the same
+    # five choices.
+    format_counts = db.execute(
+        select(*[func.count().filter(_extension_is(ext)) for ext in FILE_FORMATS])
         .select_from(Document)
         .join(base, base.c.id == Document.id)
         .join(Revision, Document.latest_revision_id == Revision.id)
-        .where(Revision.source_format.is_not(None))
-        .group_by(Revision.source_format)
-        .order_by(func.count().desc(), Revision.source_format)
-    ).all()
+    ).one()
 
     return {
         "total": count(),
@@ -418,9 +448,10 @@ def document_facets(
         "sizes": values(Document.size),
         "contractors": values(Document.contractor),
         "revisions": values(Document.latest_revision_code),
+        "sheets": values(Document.sheet_number),
         "uploaders": [{"value": u, "label": label, "count": n}
                       for u, label, n in uploader_rows],
-        "formats": [{"value": v, "count": n} for v, n in format_rows],
+        "formats": [{"value": ext, "count": n} for ext, n in zip(FILE_FORMATS, format_counts)],
     }
 
 
@@ -472,6 +503,9 @@ def final_review_documents(
             full_number=d.full_number,
             display_number=(display_number_from_filename(latest.source_filename)
                             if latest else None) or None,
+            drawing_number_core=d.drawing_number_core,
+            sheet_number=d.sheet_number or "",
+            source_filename=latest.source_filename if latest else None,
             description=d.description,
             latest_revision_code=d.latest_revision_code,
             revision_count=d.revision_count,
@@ -532,6 +566,7 @@ def get_document(
         "revisions": [RevisionSummary.model_validate(r) for r in revisions],
         "latest": _revision_detail(chosen, document, user=user, db=db) if chosen else None,
         "display_number": _display_number(latest_rev),
+        "source_filename": latest_rev.source_filename if latest_rev else None,
         "uploaded_by": _uploader_name(db, latest_rev),
         "source_format": (latest_rev.source_format if latest_rev else "image") or "image",
     })

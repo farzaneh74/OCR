@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useParams } from 'react-router-dom'
 import { ArrowRight, CircleAlert, RotateCcw } from 'lucide-react'
 import { toast } from 'sonner'
 import { documentsApi, systemApi } from '../services/api'
@@ -13,8 +13,9 @@ import { Spinner } from '@/components/ui/spinner'
 import { Pill } from '@/components/pill'
 import { DrawingNumber } from '@/components/drawing-number'
 import DrawingViewer from '../components/DrawingViewer'
-import { fa, faAgo } from '@/lib/format'
+import { fa, faAgo, plainNumber } from '@/lib/format'
 import { REASONS, reasonLabel } from '@/lib/labels'
+import { useBackToList } from '../hooks/useReturnToItem'
 import type { RejectedItem } from '../types'
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -30,13 +31,14 @@ import type { RejectedItem } from '../types'
 
 export default function RejectedDetailPage() {
   const { uuid = '' } = useParams()
-  const navigate = useNavigate()
   const isAdmin = useIsAdmin()
   const location = useLocation()
   const passed = (location.state as { item?: RejectedItem } | null)?.item
   const [item, setItem] = useState<RejectedItem | null>(passed ?? null)
   const [loading, setLoading] = useState(!passed)
   const [busy, setBusy] = useState(false)
+  // Back to the list on the page it was opened from, not its first page.
+  const { back, leave } = useBackToList('/rejected')
 
   useEffect(() => {
     if (passed && passed.uuid === uuid) { setItem(passed); return }
@@ -54,13 +56,13 @@ export default function RejectedDetailPage() {
     try {
       await documentsApi.retryRevision(item.uuid)
       toast.success('سند دوباره در صف پردازش قرار گرفت')
-      navigate('/rejected')
+      leave()
     } catch {
       toast.error('ارسال مجدد ناموفق بود')
     } finally {
       setBusy(false)
     }
-  }, [item, navigate])
+  }, [item, leave])
 
   if (loading) {
     return (
@@ -82,7 +84,7 @@ export default function RejectedDetailPage() {
           <EmptyDescription>ممکن است پردازش دوباره‌اش موفق بوده و دیگر کنار گذاشته نشده باشد.</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button variant="outline" onClick={() => navigate('/rejected')}>بازگشت به فهرست</Button>
+          <Button variant="outline" onClick={back}>بازگشت به فهرست</Button>
         </EmptyContent>
       </Empty>
     )
@@ -91,14 +93,21 @@ export default function RejectedDetailPage() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-card px-6 py-3">
-        <Button variant="ghost" size="icon" aria-label="بازگشت" onClick={() => navigate('/rejected')}>
+        <Button variant="ghost" size="icon" aria-label="بازگشت" onClick={back}>
           <ArrowRight />
         </Button>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <DrawingNumber className="truncate text-[17px] font-bold">{item.display_number || item.source_filename || '—'}</DrawingNumber>
+            <span dir="ltr" title={item.source_filename ?? undefined} className="code truncate text-[17px] font-bold">
+              {item.source_filename || plainNumber(item.display_number) || '—'}
+            </span>
             <Pill tone="danger">{reasonLabel(item.dirty_reason)}</Pill>
           </div>
+          {item.source_filename && plainNumber(item.display_number) && (
+            <div className="text-[12px] text-muted-foreground">
+              شماره نقشه <DrawingNumber className="font-semibold text-foreground">{plainNumber(item.display_number)}</DrawingNumber>
+            </div>
+          )}
           <div className="text-[12px] text-muted-foreground">
             {fa(item.attempts ?? 1)} تلاش{item.last_try_at ? ` · آخرین تلاش ${faAgo(item.last_try_at)}` : ''}
           </div>

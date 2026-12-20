@@ -1,5 +1,5 @@
 import type { RevisionWarning, WarningReviewAction } from '../types'
-import { num } from './format'
+import { num, plainNumber } from './format'
 
 /* ═══════════════════════════════════════════════════════════════════════════
    What each warning code means, in English.
@@ -17,6 +17,12 @@ type Params = Record<string, unknown>
 
 const list = (value: unknown): string =>
   Array.isArray(value) ? value.map(String).join(', ') : String(value ?? '')
+
+/* Drawing numbers in a message read the way they do everywhere else in the
+   panel: without their dashes. */
+const dn = (value: unknown): string => plainNumber(String(value ?? ''))
+const numbers = (value: unknown): string =>
+  Array.isArray(value) ? value.map(dn).join(', ') : dn(value)
 
 const count = (value: unknown): string => num(Array.isArray(value) ? value.length : 0)
 
@@ -56,7 +62,7 @@ const TITLES: Record<string, (p: Params) => string> = {
   item_number_off_format: p =>
     `Item number(s) in neither known format, kept as read: ${list(p.items)}`,
   reference_invalid: p =>
-    `Reference(s) that could not be matched to the numbering standard: ${list(p.references)}`,
+    `Reference(s) that could not be matched to the numbering standard: ${numbers(p.references)}`,
   revision_list_code_invalid: p =>
     `Revision list code(s) that are not revision codes, left blank: ${list(p.codes)}`,
   title_block_fields_illegible: p =>
@@ -65,11 +71,11 @@ const TITLES: Record<string, (p: Params) => string> = {
   conflicting_title_blocks: () =>
     'Two title blocks were detected that do not overlap; the larger one was read',
   filename_mismatch: p =>
-    `The file name names drawing ${p.filename_number}, but the title block reads ${p.read_number}`,
+    `The file name names drawing ${dn(p.filename_number)}, but the title block reads ${dn(p.read_number)}`,
   drawing_number_off_standard: p =>
-    `The drawing number ${p.number} does not follow the numbering standard; it was filed by its own groups, exactly as printed`,
+    `The drawing number ${dn(p.number)} does not follow the numbering standard; it was filed by its own groups, exactly as printed`,
   revision_conflict: p =>
-    `Another sheet already holds revision ${p.revision || '—'} of ${p.document} with different content; this sheet was filed separately as ${p.filed_as}`,
+    `Another sheet already holds revision ${p.revision || '—'} of ${dn(p.document)} with different content; this sheet was filed separately as ${dn(p.filed_as)}`,
 
   // ── Info: the pipeline's own run ─────────────────────────────────────────
   title_block_vlm_fallback: () => 'Title block OCR failed; it was read by the VLM instead',
@@ -80,7 +86,7 @@ const TITLES: Record<string, (p: Params) => string> = {
   refine_failed: () => 'The final correction pass failed; the first extraction stands unchanged',
   title_recovered_from_body: p => `The title block had no title; it was read from the drawing body: "${p.title}"`,
   title_missing: () => 'The title block had no title, and none was found on the drawing body',
-  self_reference_removed: p => `The sheet listed itself among its references; removed: ${list(p.references)}`,
+  self_reference_removed: p => `The sheet listed itself among its references; removed: ${numbers(p.references)}`,
   title_block_ocr_failed: () => 'Title block OCR read nothing; the title block was read from its image',
   sideways_text_read: p =>
     `Sideways text (${p.region ?? ''}) was read turned ${p.direction === 'cw' ? 'clockwise' : 'counter-clockwise'}`

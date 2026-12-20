@@ -2,31 +2,32 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import IngestPage from './IngestPage'
-import { documentsApi, ingestApi } from '../services/api'
+import { ingestApi } from '../services/api'
 import { deferred, fail, ok, renderAt } from '../test/render'
-import type { DocumentListItem } from '../types'
+import type { RecentFile } from '../types'
 
 vi.mock('../services/api', () => ({
-  documentsApi: { list: vi.fn() },
   ingestApi: {
+    recent: vi.fn(),
+    modelStatus: vi.fn(() => Promise.resolve({ data: { ready: true, ocr: { up: true }, llm: { up: true }, message: null } })),
     browse: vi.fn(), selection: vi.fn(), upload: vi.fn(),
     excelInspect: vi.fn(), excelPreview: vi.fn(), excelStart: vi.fn(),
   },
 }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }))
 
-const list = vi.mocked(documentsApi.list)
 const api = vi.mocked(ingestApi)
+const list = api.recent
 
-const doc = (over: Partial<DocumentListItem> = {}): DocumentListItem => ({
-  uuid: 'd1', full_number: '34-04-01-M-U4-501', sheet_number: '',
-  description: 'PIPING ARRANGEMENT', size: 'A1', scale: '1:50', latest_revision_code: 'A',
-  revision_count: 1, reference_count: 0, updated_at: '2026-09-01T00:00:00Z', warning_count: 0,
-  status: 'ready', ...over,
+const file = (over: Partial<RecentFile> = {}): RecentFile => ({
+  uuid: 'r1', document_uuid: 'd1', full_number: '34-04-01-M-U4-501', drawing_number: '34-04-01-M-U4-501',
+  sheet_number: '', display_number: null, source_filename: '34-04-01-M-U4-501.tif',
+  description: 'PIPING ARRANGEMENT', revision_code: 'A', status: 'ready', dirty_reason: null,
+  is_edited: false, warning_count: 0,
+  created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z', ...over,
 })
 
-const recent = (items: DocumentListItem[]) =>
-  ok({ total: items.length, page: 1, page_size: 20, items })
+const recent = (items: RecentFile[]) => ok({ items })
 
 const TREE: Record<string, {
   root: string; relative_path: string
@@ -71,23 +72,53 @@ describe('the latest files', () => {
   it('asks for the twenty most recently added files', async () => {
     renderPage()
     await screen.findByText(/هنوز فایلی وارد نشده است/)
-    expect(list).toHaveBeenCalledWith({ page: 1, page_size: 20, sort: 'created_at', order: 'desc' })
+    expect(list).toHaveBeenCalledWith(20)
   })
 
   it('a processed file opens in the archive; one still processing does not', async () => {
     list.mockReturnValue(recent([
-      doc({ uuid: 'ready-1', full_number: '34-04-01-M-U4-501', status: 'ready' }),
-      doc({ uuid: 'busy-1', full_number: '34-04-01-M-U4-502', status: 'processing', description: 'busy sheet' }),
+      file({ uuid: 'r-ready', document_uuid: 'ready-1', source_filename: 'ready.tif', status: 'ready' }),
+      file({ uuid: 'r-busy', document_uuid: null, source_filename: 'busy.tif', drawing_number: null,
+        status: 'processing', description: null }),
     ]) as never)
     renderPage()
 
-    const readyRow = (await screen.findByText('34-04-01-M-U4-501')).closest('a')
-    expect(readyRow).toHaveAttribute('href', '/documents/ready-1')
+    const readyRow = (await screen.findByText('ready.tif')).closest('a')
+    expect(readyRow).toHaveAttribute('href', '/documents/ready-1?revision=A')
 
     // The one still being read is shown with its state, but is not a link.
-    const busy = (await screen.findByText('34-04-01-M-U4-502'))
+    const busy = (await screen.findByText('busy.tif'))
     expect(busy.closest('a')).toBeNull()
     expect(within(busy.closest('li')!).getByText('در حال پردازش')).toBeInTheDocument()
+  })
+
+  it('a file the pipeline set aside is listed too, and opens in the set-aside worklist', async () => {
+    list.mockReturnValue(recent([
+      file({ uuid: 'r-aside', document_uuid: null, full_number: null, drawing_number: null,
+        source_filename: 'aside.tif', status: 'dirty', dirty_reason: 'no_title_block', description: null }),
+      file({ uuid: 'r-failed', document_uuid: null, full_number: null, drawing_number: null,
+        source_filename: 'failed.tif', status: 'failed', description: null }),
+    ]) as never)
+    renderPage()
+
+    const aside = await screen.findByText('aside.tif')
+    expect(aside.closest('a')).toHaveAttribute('href', '/rejected/r-aside')
+    expect(within(aside.closest('li')!).getByText('کنارگذاشته‌شده')).toBeInTheDocument()
+    const failed = screen.getByText('failed.tif')
+    expect(failed.closest('a')).toHaveAttribute('href', '/rejected/r-failed')
+    expect(within(failed.closest('li')!).getByText('خطا در پردازش')).toBeInTheDocument()
+  })
+
+  it('titles a file by its name, with the drawing number read from it, without dashes', async () => {
+    list.mockReturnValue(recent([
+      file({ source_filename: '34-06-40-V-10-667.tif', drawing_number: '34-06-40-V-10-667', sheet_number: '001' }),
+    ]) as never)
+    renderPage()
+
+    const name = await screen.findByText('34-06-40-V-10-667.tif')
+    const row = within(name.closest('li')!)
+    expect(row.getByText('340640V10667')).toBeInTheDocument()
+    expect(row.getByText('001')).toBeInTheDocument()
   })
 
   it('keeps polling while open, and stops when left', async () => {
@@ -254,7 +285,8 @@ describe('uploading by hand', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'ارسال و شروع پردازش' }))
     await act(async () => { pending.reject(new Error('network')) })
 
-    await waitFor(async () => expect((await toast()).error).toHaveBeenCalledWith('آپلود ناموفق بود'))
+    // errorMessage passes a plain Error's own message through (lib/errors.ts).
+    await waitFor(async () => expect((await toast()).error).toHaveBeenCalledWith('network'))
     expect(screen.getByText('a.png')).toBeInTheDocument()
   })
 })

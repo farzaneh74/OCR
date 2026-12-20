@@ -16,11 +16,11 @@ import { Page, PageHeader, Panel } from '@/components/page'
 import { Pager } from '@/components/pager'
 import { Pill } from '@/components/pill'
 import { errorMessage } from '@/lib/errors'
-import { fa, faBytes, faDate, shortAgo } from '@/lib/format'
-import { sheetState } from '@/lib/labels'
+import { fa, faBytes, faDate, plainNumber, shortAgo } from '@/lib/format'
+import { fileState } from '@/lib/labels'
 import { cn } from '@/lib/utils'
-import { documentsApi, ingestApi, type ExcelPriority } from '../services/api'
-import type { BrowseResult, DocumentListItem, ExcelPreview, ExcelSheet, ModelStatus } from '../types'
+import { ingestApi, type ExcelPriority } from '../services/api'
+import type { BrowseResult, ExcelPreview, ExcelSheet, ModelStatus, RecentFile } from '../types'
 
 /* ═══════════════════════════════════════════════════════════════════════════
    ورود اسناد — three ways in, and the latest files under them.
@@ -32,7 +32,9 @@ import type { BrowseResult, DocumentListItem, ExcelPreview, ExcelSheet, ModelSta
 
    Content already in the archive is skipped by the server, whichever way it
    arrives. Under the three ways in, the twenty most recently added files, each
-   with its state — a processed one opens in the archive.
+   with its state, whatever became of it: a processed one opens in the archive,
+   one the pipeline set aside (or failed on) opens in the set-aside worklist, and
+   one still in the queue is listed as being processed.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 type Mode = 'archive' | 'upload' | 'excel'
@@ -50,14 +52,16 @@ const isProcessable = (name: string) => {
 
 export default function IngestPage() {
   const [mode, setMode] = useState<Mode>('archive')
-  const [recent, setRecent] = useState<DocumentListItem[]>([])
+  const [recent, setRecent] = useState<RecentFile[]>([])
   const [loading, setLoading] = useState(true)
   // Guide §2.5: whether the OCR and LLM servers are up. While they are down,
   // nothing uploaded can be processed, so the page says so before work is sent.
   const [models, setModels] = useState<ModelStatus | null>(null)
 
   const loadRecent = useCallback(() => {
-    documentsApi.list({ page: 1, page_size: RECENT_COUNT, sort: 'created_at', order: 'desc' })
+    // Files, not documents: a set-aside sheet never becomes a document, and
+    // would never show up in a list of them.
+    ingestApi.recent(RECENT_COUNT)
       .then(r => setRecent(r.data.items))
       .catch(() => {})
       .finally(() => setLoading(false))
@@ -124,44 +128,61 @@ export default function IngestPage() {
           </div>
         ) : (
           <ul className="stagger m-0 list-none divide-y divide-border border-t border-border p-0">
-            {recent.map(d => {
-              const state = sheetState(d)
-              const processing = d.status === 'pending' || d.status === 'processing'
-              // A processed sheet (anything not still in the queue) opens in the
-              // archive; one still being read is not a link yet.
+            {recent.map(f => {
+              const state = fileState(f)
+              const processing = f.status === 'pending' || f.status === 'processing'
+              const setAside = f.status === 'dirty' || f.status === 'failed'
+              // A processed sheet opens in the archive, on this very revision; a
+              // set-aside one in the set-aside worklist. One still being read
+              // is not a link yet.
+              const to = setAside ? `/rejected/${f.uuid}`
+                : f.status === 'ready' && f.document_uuid
+                  ? `/documents/${f.document_uuid}?revision=${encodeURIComponent(f.revision_code)}`
+                  : null
+              const title = f.source_filename || plainNumber(f.display_number || f.full_number) || '—'
+              const number = plainNumber(f.drawing_number)
               const body = (
                 <>
                   <span className={cn('grid size-9 shrink-0 place-items-center rounded-lg',
-                    processing ? 'bg-info-subtle text-info-text' : 'bg-accent text-primary')}>
+                    processing ? 'bg-info-subtle text-info-text'
+                      : setAside ? 'bg-danger-subtle text-danger-text' : 'bg-accent text-primary')}>
                     <FileImage className="size-4" />
                   </span>
                   <span className="min-w-0 flex-1" dir="ltr">
-                    <span className="flex items-center gap-2">
-                      <DrawingNumber className="block text-[13.5px] font-bold">{d.display_number || d.full_number}</DrawingNumber>
-                      {d.warning_count > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-warning-subtle px-1.5 py-px text-[11px] font-bold text-warning-text"
-                          title={`${fa(d.warning_count)} هشدار باز`}>
-                          <TriangleAlert className="size-3" />{fa(d.warning_count)}
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span title={title} className="block min-w-0 truncate text-start text-[13.5px] font-bold">{title}</span>
+                      {f.warning_count > 0 && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-warning-subtle px-1.5 py-px text-[11px] font-bold text-warning-text"
+                          title={`${fa(f.warning_count)} هشدار باز`}>
+                          <TriangleAlert className="size-3" />{fa(f.warning_count)}
                         </span>
                       )}
                     </span>
-                    <span className="block truncate text-[12px] text-muted-foreground" dir="auto">
-                      {d.description || 'No title'}
+                    <span className="flex min-w-0 items-center gap-x-3 text-start text-[12px] text-muted-foreground">
+                      {number && (
+                        <span className="inline-flex shrink-0 items-center gap-1.5">
+                          Drawing no. <DrawingNumber className="font-semibold text-secondary-foreground">{number}</DrawingNumber>
+                          {f.sheet_number && <> · Sheet <DrawingNumber className="font-semibold text-secondary-foreground">{f.sheet_number}</DrawingNumber></>}
+                        </span>
+                      )}
+                      <span className="min-w-0 truncate" dir="auto">
+                        {f.description || (processing ? 'Waiting to be read' : number ? '' : 'No title')}
+                      </span>
                     </span>
                   </span>
                   <span dir="rtl"><Pill dot tone={state.tone}>{state.label}</Pill></span>
-                  <span className="w-16 shrink-0 text-end text-[12px] text-muted-foreground">{shortAgo(d.updated_at)}</span>
+                  <span className="w-16 shrink-0 text-end text-[12px] text-muted-foreground">{shortAgo(f.updated_at)}</span>
                 </>
               )
               return (
-                <li key={d.uuid}>
-                  {processing ? (
-                    <div className="flex items-center gap-3.5 px-5 py-3" aria-disabled>{body}</div>
-                  ) : (
-                    <Link to={`/documents/${d.uuid}`}
+                <li key={f.uuid}>
+                  {to ? (
+                    <Link to={to}
                       className="flex items-center gap-3.5 px-5 py-3 transition-colors hover:bg-muted/60">
                       {body}
                     </Link>
+                  ) : (
+                    <div className="flex items-center gap-3.5 px-5 py-3" aria-disabled>{body}</div>
                   )}
                 </li>
               )
@@ -289,6 +310,7 @@ function ArchiveIngest({ onDone }: { onDone: () => void }) {
             <CircleAlert className="size-4" /> {error}
           </div>
         ) : (
+          <div className="list-scroll">
           <table className="w-full text-[13px]">
             <thead>
               <tr className="bg-muted/50 text-[12px] text-muted-foreground">
@@ -381,6 +403,7 @@ function ArchiveIngest({ onDone }: { onDone: () => void }) {
               )}
             </tbody>
           </table>
+          </div>
         )}
 
         {data && data.file_count > 0 && (
@@ -544,6 +567,9 @@ function ExcelIngest({ onDone }: { onDone: () => void }) {
   const [sheets, setSheets] = useState<ExcelSheet[]>([])
   const [sheet, setSheet] = useState('')
   const [column, setColumn] = useState('')
+  // '' = the path column is read as written. Otherwise each bare file name is
+  // read inside the folder this column names on the same row.
+  const [folderColumn, setFolderColumn] = useState('')
   const [header, setHeader] = useState(true)
   // '' = read every row. Otherwise only the rows whose priority is in `levels`.
   const [priorityColumn, setPriorityColumn] = useState('')
@@ -564,6 +590,7 @@ function ExcelIngest({ onDone }: { onDone: () => void }) {
       setSheet(first?.name ?? '')
       setColumn(first?.path_column ?? first?.columns[0]?.letter ?? '')
       setPriorityColumn(first?.priority_column ?? '')
+      setFolderColumn(first?.folder_column ?? '')
       setLevels([1])
     } catch (e) {
       toast.error(errorMessage(e, 'خواندن فایل Excel ناموفق بود'))
@@ -585,16 +612,17 @@ function ExcelIngest({ onDone }: { onDone: () => void }) {
     if (!file || !sheet || !column) return
     let current = true
     setPreviewing(true)
-    ingestApi.excelPreview(file, sheet, column, header, priority)
+    ingestApi.excelPreview(file, sheet, column, header, priority, folderColumn || undefined)
       .then(r => { if (current) setPreview(r.data) })
       .catch(e => { if (current) { setPreview(null); toast.error(errorMessage(e, 'بررسی مسیرها ناموفق بود')) } })
       .finally(() => { if (current) setPreviewing(false) })
     return () => { current = false }
-  }, [file, sheet, column, header, priority.column, priority.levels.join(',')])
+  }, [file, sheet, column, header, folderColumn, priority.column, priority.levels.join(',')])
 
   const current = sheets.find(s => s.name === sheet)
   const step = !file ? 1 : 2
   const columnIndex = current?.columns.findIndex(c => c.letter === column) ?? -1
+  const folderIndex = folderColumn ? (current?.columns.findIndex(c => c.letter === folderColumn) ?? -1) : -1
   const priorityIndex = priorityColumn ? (current?.columns.findIndex(c => c.letter === priorityColumn) ?? -1) : -1
   // The column selective mode starts on: the one headed priority, else the first
   // that is not the path column.
@@ -616,7 +644,7 @@ function ExcelIngest({ onDone }: { onDone: () => void }) {
     if (!file) return
     setBusy(true)
     try {
-      await ingestApi.excelStart(file, sheet, column, header, undefined, priority)
+      await ingestApi.excelStart(file, sheet, column, header, undefined, priority, folderColumn || undefined)
       toast.success(`پردازش ${fa(preview?.found ?? 0)} فایل آغاز شد`)
       setFile(null); setSheets([]); setPreview(null)
       onDone()
@@ -684,7 +712,7 @@ function ExcelIngest({ onDone }: { onDone: () => void }) {
 
             {inspecting ? <div className="p-5"><Skeleton className="h-40" /></div> : (
               <div className="p-5">
-                <div className="grid items-end gap-4 md:grid-cols-[1fr_1fr_auto]">
+                <div className="grid items-end gap-4 md:grid-cols-[1fr_1fr_1fr_auto]">
                   <label className="flex flex-col gap-1.5 text-[12.5px] font-medium">
                     برگه (Sheet)
                     <NativeSelect value={sheet} onChange={e => {
@@ -692,6 +720,7 @@ function ExcelIngest({ onDone }: { onDone: () => void }) {
                       const s = sheets.find(x => x.name === e.target.value)
                       setColumn(s?.path_column ?? s?.columns[0]?.letter ?? '')
                       setPriorityColumn(s?.priority_column ?? '')
+                      setFolderColumn(s?.folder_column ?? '')
                     }} className="w-full">
                       {sheets.map(s => <NativeSelectOption key={s.name} value={s.name}>{s.name} ({fa(s.rows)} ردیف)</NativeSelectOption>)}
                     </NativeSelect>
@@ -700,6 +729,16 @@ function ExcelIngest({ onDone }: { onDone: () => void }) {
                     ستون مسیر فایل
                     <NativeSelect value={column} onChange={e => setColumn(e.target.value)} className="w-full">
                       {current?.columns.map(c => (
+                        <NativeSelectOption key={c.letter} value={c.letter}>{c.letter}{c.header ? ` — ${c.header}` : ''}</NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                  <label className="flex flex-col gap-1.5 text-[12.5px] font-medium">
+                    ستون پوشه (اختیاری)
+                    <NativeSelect value={folderColumn} onChange={e => setFolderColumn(e.target.value)}
+                      className="w-full" aria-label="ستون پوشه">
+                      <NativeSelectOption value="">بدون ستون پوشه — مسیر کامل در ستون مسیر</NativeSelectOption>
+                      {current?.columns.filter(c => c.letter !== column).map(c => (
                         <NativeSelectOption key={c.letter} value={c.letter}>{c.letter}{c.header ? ` — ${c.header}` : ''}</NativeSelectOption>
                       ))}
                     </NativeSelect>
@@ -772,8 +811,8 @@ function ExcelIngest({ onDone }: { onDone: () => void }) {
                           <th className="w-12 px-3 py-2.5 text-start font-medium">#</th>
                           {(preview?.columns ?? []).map((c, i) => (
                             <th key={c.letter} className={cn('px-3 py-2.5 text-start font-medium',
-                              (i === columnIndex || i === priorityIndex) && 'bg-accent text-primary')}>
-                              {c.letter}{c.header ? ` — ${c.header}` : ''}{(i === columnIndex || i === priorityIndex) && ' ✓'}
+                              (i === columnIndex || i === priorityIndex || i === folderIndex) && 'bg-accent text-primary')}>
+                              {c.letter}{c.header ? ` — ${c.header}` : ''}{(i === columnIndex || i === priorityIndex || i === folderIndex) && ' ✓'}
                             </th>
                           ))}
                           <th className="w-32 px-3 py-2.5 text-start font-medium">In the archive</th>

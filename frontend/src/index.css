@@ -388,6 +388,25 @@ table, .tabular, input[type="number"] { font-variant-numeric: tabular-nums; }
 * { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .scrollport { scrollbar-gutter: stable; }
 
+/* A paged list scrolls in its own box, never taller than the window: the
+   pager under it and a table's horizontal scrollbar are always on screen,
+   without scrolling to the last row first, and a table's column headings stay
+   at the top while its rows scroll under them. `.list-scroll` is the box
+   itself; `.list-scroll-host` makes the box of the shadcn <Table> inside it. */
+.list-scroll,
+.list-scroll-host > [data-slot="table-container"] {
+  max-height: max(420px, calc(100svh - 210px));
+  overflow: auto;
+}
+.list-scroll thead,
+.list-scroll-host thead {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--card);
+  box-shadow: 0 1px 0 var(--border);
+}
+
 /* The main menu's scrollbar follows its surface. */
 [data-sidebar="sidebar"] * { scrollbar-color: var(--sidebar-border) transparent; }
 
@@ -414,6 +433,16 @@ table, .tabular, input[type="number"] { font-variant-numeric: tabular-nums; }
 .stagger > *:nth-child(7) { animation-delay: 132ms }
 .stagger > *:nth-child(8) { animation-delay: 154ms }
 .stagger > *:nth-child(n+9) { animation-delay: 170ms }
+
+/* The row a person opened, marked for a moment when they come back to the list
+   (see hooks/useReturnToItem). Outlined rather than filled, so it reads on a
+   striped table row and a card alike; listed with `.stagger > *` so it wins. */
+@keyframes return-mark { 0%, 55% { outline-color: var(--ring); } 100% { outline-color: transparent; } }
+[data-returned], .stagger > [data-returned] {
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+  animation: return-mark 2.4s var(--ease) both;
+}
 
 .skeleton {
   background: linear-gradient(90deg, var(--skeleton-a) 25%, var(--skeleton-b) 37%, var(--skeleton-a) 63%);

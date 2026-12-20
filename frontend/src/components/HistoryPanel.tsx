@@ -1,6 +1,6 @@
 import { ChevronDownIcon, HistoryIcon } from 'lucide-react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { enDateTime, num } from '@/lib/format'
+import { enDateTime, num, plainNumber } from '@/lib/format'
 import { DOCUMENT_FIELD_LABELS as FIELD_LABELS, describeValue, mergeHistory } from '@/lib/history'
 import { ACTION_LABELS, warningLabel } from '@/lib/warnings'
 import type { RevisionEdit, RevisionEditChange, WarningReview } from '../types'
@@ -26,17 +26,24 @@ const EDIT_VERBS: Record<RevisionEdit['action'], string> = {
   delete: 'deleted this revision',
 }
 
+/* A drawing number reads without its dashes here too, like everywhere else. */
+const NUMBER_FIELDS = new Set(['drawing_number'])
+
 function Change({ change }: { change: RevisionEditChange }) {
+  const shown = (value: unknown, other: unknown) => {
+    const text = describeValue(value, other)
+    return NUMBER_FIELDS.has(change.field) && text !== '—' ? plainNumber(text) : text
+  }
   return (
     <li className="text-[11.5px]">
       <span className="text-muted-foreground">{FIELD_LABELS[change.field] ?? change.field}: </span>
       <span className="sr-only">before: </span>
       <span className="whitespace-pre-line line-through decoration-muted-foreground/60">
-        {describeValue(change.before, change.after)}
+        {shown(change.before, change.after)}
       </span>
       <span aria-hidden>{' → '}</span>
       <span className="sr-only">, after: </span>
-      <span className="whitespace-pre-line">{describeValue(change.after, change.before)}</span>
+      <span className="whitespace-pre-line">{shown(change.after, change.before)}</span>
     </li>
   )
 }

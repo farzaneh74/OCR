@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   CheckIcon, FileImage, Layers, OctagonAlert, Search, ShieldAlert, TriangleAlert,
 } from 'lucide-react'
@@ -16,9 +16,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import {
   Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
 } from '@/components/ui/empty'
-import { faAgo } from '@/lib/format'
+import { faAgo, plainNumber } from '@/lib/format'
 import { REASONS, reasonLabel } from '@/lib/labels'
 import { warningLabel, warningTitle } from '@/lib/warnings'
+import { useReturnToItem } from '../hooks/useReturnToItem'
 import type { IssueItem } from '../types'
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -27,6 +28,9 @@ import type { IssueItem } from '../types'
    (filename_mismatch, item_number_off_format, …) or a processing-error reason —
    is its own filterable category with a count. Each row still shows the scan's
    log in words and opens the sheet's full pipeline log.
+
+   The filter, the search and the page live in the URL, so coming back from a
+   sheet lands on the same page of the report, with that sheet's row in view.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 const PAGE_SIZE = 50
@@ -54,21 +58,37 @@ const logLabel = (code: string): string =>
 
 export default function IssuesPage() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const [params, setParams] = useSearchParams()
+  const code = params.get('code') || undefined
+  const search = params.get('q') || ''
+  const page = Number(params.get('page') || 1)
+
   const [items, setItems] = useState<IssueItem[]>([])
   const [total, setTotal] = useState(0)
   const [allCount, setAllCount] = useState(0)
   const [facet, setFacet] = useState<{ code: string; count: number; category: Category }[]>([])
-  const [code, setCode] = useState<string | undefined>()
-  const [q, setQ] = useState('')
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
+  const [q, setQ] = useState(search)
   const [loading, setLoading] = useState(true)
 
-  const timer = useRef<ReturnType<typeof setTimeout>>()
+  /* One writer for the URL: any change goes back to the first page unless it is
+     itself a page change. */
+  const patch = useCallback((next: Record<string, string | undefined>) => {
+    const sp = new URLSearchParams()
+    const merged: Record<string, string | undefined> = { code, q: search || undefined, page: '1', ...next }
+    Object.entries(merged).forEach(([k, v]) => { if (v) sp.set(k, v) })
+    setParams(sp)
+  }, [code, search, setParams])
+
+  useEffect(() => { setQ(search) }, [search])
+
+  /* Search as you type: a short pause after the last keystroke runs it. */
   useEffect(() => {
-    timer.current = setTimeout(() => { setSearch(q.trim()); setPage(1) }, 350)
-    return () => clearTimeout(timer.current)
-  }, [q])
+    const trimmed = q.trim()
+    if (trimmed === search) return
+    const timer = setTimeout(() => patch({ q: trimmed || undefined }), 350)
+    return () => clearTimeout(timer)
+  }, [q, search, patch])
 
   const load = useCallback(() => {
     setLoading(true)
@@ -84,12 +104,17 @@ export default function IssuesPage() {
 
   useEffect(() => { load() }, [load])
 
-  const pick = (c: string | undefined) => { setCode(c); setPage(1) }
+  const pick = (c: string | undefined) => patch({ code: c })
 
   /* The row opens the sheet's pipeline log — the scan beside everything the
      pipeline recorded in the database — not the extracted-parameters page. The
-     item travels in the navigation so the page has it at once. */
-  const openItem = (item: IssueItem) => navigate(`/issues/${item.uuid}`, { state: { item } })
+     item travels in the navigation so the page has it at once, and the report's
+     own address with it, so the page's back button returns here. */
+  const remember = useReturnToItem('issues', !loading && items.length > 0)
+  const openItem = (item: IssueItem) => {
+    remember(item.uuid)
+    navigate(`/issues/${item.uuid}`, { state: { item, from: location.pathname + location.search } })
+  }
 
   /* The pipeline's log for a row: each open warning in words, and for a failed
      run the error text or the reason. */
@@ -154,7 +179,7 @@ export default function IssuesPage() {
             </EmptyHeader>
           </Empty>
         ) : (
-          <div className="overflow-x-auto" dir="ltr">
+          <div className="list-scroll" dir="ltr">
             <table className="w-full text-[13px]">
               <thead>
                 <tr className="bg-muted/50 text-[12px] text-muted-foreground">
@@ -166,7 +191,7 @@ export default function IssuesPage() {
               </thead>
               <tbody className="stagger">
                 {items.map(item => (
-                  <tr key={item.uuid} data-row onClick={() => openItem(item)}
+                  <tr key={item.uuid} data-row data-return-id={item.uuid} onClick={() => openItem(item)}
                     className="cursor-pointer border-t border-border border-s-[3px] border-s-transparent transition-colors hover:border-s-primary hover:bg-accent/40 align-top">
                     <td className="px-3 py-3">
                       <div className="flex items-center gap-3">
@@ -175,8 +200,8 @@ export default function IssuesPage() {
                         </span>
                         <span className="min-w-0">
                           <DrawingNumber className="block max-w-[220px] truncate font-bold"
-                            title={item.document_number || item.source_filename || ''}>
-                            {item.display_number || item.document_number || item.source_filename || '—'}
+                            title={plainNumber(item.document_number) || item.source_filename || ''}>
+                            {plainNumber(item.display_number || item.document_number) || item.source_filename || '—'}
                           </DrawingNumber>
                           <span className="block max-w-[220px] truncate text-[11.5px] text-muted-foreground">
                             {item.source_filename || '—'}
@@ -207,7 +232,7 @@ export default function IssuesPage() {
         )}
         {!loading && items.length > 0 && (
           <div className="border-t border-border px-5 py-3">
-            <Pager total={total} page={page} perPage={PAGE_SIZE} onChange={setPage} alwaysShow />
+            <Pager total={total} page={page} perPage={PAGE_SIZE} onChange={p => patch({ page: String(p) })} alwaysShow />
           </div>
         )}
       </Panel>

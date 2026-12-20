@@ -16,8 +16,10 @@ vi.mock('../services/api', () => ({
       needs_review: 1, has_warning: 1, set_aside: 0, processing_error: 0,
       sizes: [{ value: 'A1', count: 3 }], contractors: [{ value: 'italimpianti', count: 3 }],
       revisions: [{ value: 'A', count: 3 }],
+      sheets: [{ value: '032', count: 2 }, { value: 'B01', count: 1 }],
       uploaders: [{ value: 'ali', label: 'علی رضایی', count: 2 }, { value: 'sara', label: 'sara', count: 1 }],
-      formats: [{ value: 'image', count: 2 }, { value: 'pdf', count: 1 }],
+      formats: [{ value: 'tif', count: 2 }, { value: 'tiff', count: 0 }, { value: 'png', count: 0 },
+                { value: 'pdf', count: 1 }, { value: 'dwg', count: 0 }],
     } })),
   },
 }))
@@ -64,7 +66,7 @@ beforeEach(() => {
 describe('the URL is the state', () => {
   it('defaults to the whole archive, most recently changed first', async () => {
     renderBrowse()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     expect(lastQuery()).toEqual({
       path: [], q: undefined, page: 1, page_size: 50,
@@ -126,7 +128,7 @@ describe('the URL is the state', () => {
 
   it('the clear button empties the search', async () => {
     renderBrowse('/browse?q=pump')
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     await userEvent.click(screen.getByRole('button', { name: 'پاک کردن' }))
 
@@ -136,7 +138,7 @@ describe('the URL is the state', () => {
 
   it('an attention filter toggles on and off', async () => {
     renderBrowse()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
     const button = screen.getByRole('button', { name: /نیازمند بررسی/ })
     expect(button).toHaveAttribute('aria-pressed', 'false')
 
@@ -150,7 +152,7 @@ describe('the URL is the state', () => {
 
   it('only one attention filter is active at a time', async () => {
     renderBrowse('/browse?attention=needs_review')
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     await userEvent.click(screen.getByRole('button', { name: /هشداردارها/ }))
     expect(currentLocation()).toContain('attention=has_warning')
@@ -159,7 +161,7 @@ describe('the URL is the state', () => {
 
   it('a column filter reads from the URL and is sent on its own', async () => {
     renderBrowse('/browse?size=A1&revision=A')
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     // Each column keeps its own filter, spreadsheet-style; both reach the server.
     expect(lastQuery()).toMatchObject({ size: ['A1'], revision: ['A'] })
@@ -176,7 +178,7 @@ describe('the URL is the state', () => {
 
   it('the Uploaded by column filters by who uploaded, like the other columns', async () => {
     renderBrowse('/browse?page=3')
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     // The popover lists each uploader by the name the column shows, with a count…
     await userEvent.click(screen.getByRole('button', { name: 'Filter by Uploaded by' }))
@@ -192,17 +194,57 @@ describe('the URL is the state', () => {
 
   it('an uploader filter in the URL is sent and cleared with the other column filters', async () => {
     renderBrowse('/browse?uploader=ali&uploader=sara')
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     expect(lastQuery()).toMatchObject({ uploader: ['ali', 'sara'] })
     await userEvent.click(screen.getByRole('button', { name: /پاک‌کردن فیلتر ستون‌ها/ }))
     expect(currentLocation()).not.toContain('uploader=')
   })
 
+  it('the Sheet column filters like the others: values with counts, then the URL and the query', async () => {
+    renderBrowse('/browse?page=3')
+    await screen.findByText('340401MU4501')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by Sheet' }))
+    const option = await screen.findByText('B01')
+    expect(option.closest('label')).toHaveTextContent('۱')
+
+    await userEvent.click(option)
+    expect(currentLocation()).toContain('sheet=B01')
+    expect(currentLocation()).toContain('page=1')
+    await waitFor(() => expect(lastQuery()).toMatchObject({ sheet: ['B01'] }))
+  })
+
+  it('the Format column offers tif, tiff, png, pdf and dwg, each with its count', async () => {
+    renderBrowse('/browse?page=3')
+    await screen.findByText('340401MU4501')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by Format' }))
+    const options = within(await screen.findByRole('dialog')).getAllByRole('checkbox')
+    const labels = options.map(o => o.closest('label')!.textContent!.replace(/[۰-۹]/g, '').trim())
+    expect(labels).toEqual(['tif', 'tiff', 'png', 'pdf', 'dwg'])
+    expect(screen.getByText('tif').closest('label')).toHaveTextContent('۲')
+
+    await userEvent.click(screen.getByText('pdf'))
+    expect(currentLocation()).toContain('format=pdf')
+    expect(currentLocation()).toContain('page=1')
+    await waitFor(() => expect(lastQuery()).toMatchObject({ format: ['pdf'] }))
+  })
+
+  it('a sheet filter in the URL is sent, and cleared with the other column filters', async () => {
+    renderBrowse('/browse?sheet=032&sheet=B01')
+    await screen.findByText('340401MU4501')
+
+    expect(lastQuery()).toMatchObject({ sheet: ['032', 'B01'] })
+    expect(screen.getByRole('button', { name: 'Filter by Sheet' })).toHaveTextContent('۲')
+    await userEvent.click(screen.getByRole('button', { name: /پاک‌کردن فیلتر ستون‌ها/ }))
+    expect(currentLocation()).not.toContain('sheet=')
+  })
+
   it('the same column flips and keeps the page; a new column starts from page one', async () => {
     list.mockReturnValue(page([doc(1)], 500) as never)
     renderBrowse('/browse?page=3')
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     // The default is the last change, newest first.
     await userEvent.click(screen.getByRole('button', { name: 'Sort by Changed' }))
@@ -210,14 +252,14 @@ describe('the URL is the state', () => {
     expect(currentLocation()).toContain('page=3')
 
     // A drawing number reads in order: ascending.
-    await userEvent.click(screen.getByRole('button', { name: 'Sort by Drawing' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Sort by File · Drawing no.' }))
     expect(currentLocation()).toContain('sort=full_number&order=asc')
     expect(currentLocation()).toContain('page=1')
   })
 
   it('the breadcrumb climbs back up the path', async () => {
     renderBrowse('/browse?path=34&path=04&path=01')
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     await userEvent.click(screen.getByRole('button', { name: /واحد/ }))
     expect(currentLocation()).toContain('path=34&path=04&')
@@ -236,8 +278,9 @@ describe('the rows', () => {
     })]) as never)
     renderBrowse()
 
-    const row = (await screen.findByText('34-04-01-M-U4-501')).closest('tr')!
-    expect(row).toHaveTextContent('Sheet 003')
+    const row = (await screen.findByText('340401MU4501')).closest('tr')!
+    // The sheet number has a column of its own.
+    expect(within(row).getByText('003')).toBeInTheDocument()
     expect(row).toHaveTextContent('drawing 1')
     expect(within(row).getByText('C')).toBeInTheDocument()
     expect(within(row).getByTitle('3 revisions')).toBeInTheDocument()
@@ -248,11 +291,73 @@ describe('the rows', () => {
     expect(within(row).getByText('edited')).toBeInTheDocument()
   })
 
+  it('titles a row by its file name, with the drawing number the OCR read beneath, without dashes', async () => {
+    list.mockReturnValue(page([doc(1, {
+      source_filename: '34-06-40-V-10-667.tif', drawing_number_core: '34-06-40-V-10-667',
+      full_number: '34-06-40-V-10-667-001', sheet_number: '001',
+    })]) as never)
+    renderBrowse()
+
+    const row = (await screen.findByText('34-06-40-V-10-667.tif')).closest('tr')!
+    expect(within(row).getByText('340640V10667')).toBeInTheDocument()
+    expect(within(row).getByText('001')).toBeInTheDocument()
+    expect(row).not.toHaveTextContent('34-06-40-V-10-667-001')
+  })
+
+  it('coming back to the list brings the row that was opened into view', async () => {
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+    list.mockReturnValue(page([doc(1), doc(2)]) as never)
+    const { unmount } = renderBrowse('/browse?page=1')
+    await userEvent.click(await screen.findByText('340401MU4502'))
+    expect(currentLocation()).toBe('/documents/d2')
+    unmount()
+
+    renderBrowse('/browse?page=1')
+    const row = (await screen.findByText('340401MU4502')).closest('tr')!
+    await waitFor(() => expect(row).toHaveAttribute('data-returned'))
+    expect(scrolled).toHaveBeenCalled()
+    scrolled.mockRestore()
+  })
+
+  it('shows the format of each file as its extension', async () => {
+    list.mockReturnValue(page([
+      doc(1, { source_filename: '340401MU4501.TIF', source_format: 'image' }),
+      doc(2, { source_filename: '340401MU4502.pdf', source_format: 'pdf' }),
+      doc(3, { source_filename: '340401MU4503.png', source_format: 'image' }),
+    ]) as never)
+    renderBrowse()
+    await screen.findByText('340401MU4501.TIF')
+
+    expect(rows()[0]).toHaveTextContent('TIF')
+    expect(rows()[1]).toHaveTextContent('PDF')
+    expect(rows()[2]).toHaveTextContent('PNG')
+  })
+
+  it('a row has no delete button of its own: files are deleted by selecting them', async () => {
+    renderBrowse()
+    await screen.findByText('340401MU4501')
+
+    expect(screen.queryByRole('button', { name: 'حذف سند' })).not.toBeInTheDocument()
+    await userEvent.click(within(rows()[0]).getByRole('checkbox'))
+    expect(screen.getByRole('button', { name: /حذف ۱ مورد/ })).toBeInTheDocument()
+  })
+
+  it('the table scrolls inside its own box, under a header that stays put', async () => {
+    renderBrowse()
+    await screen.findByText('340401MU4501')
+
+    // The horizontal scrollbar belongs to a box no taller than the window, so it
+    // is on screen without scrolling to the last row first.
+    const box = screen.getByRole('table').closest('[data-slot=table-container]')!
+    // The shared rule in index.css: every paged list on every page uses it.
+    expect(box.parentElement).toHaveClass('list-scroll-host')
+  })
+
   it('a sheet with no description says so', async () => {
     list.mockReturnValue(page([doc(1, { description: null, size: null, scale: null })]) as never)
     renderBrowse()
 
-    const row = (await screen.findByText('34-04-01-M-U4-501')).closest('tr')!
+    const row = (await screen.findByText('340401MU4501')).closest('tr')!
     expect(row).not.toHaveTextContent('غیر استاندارد')
     expect(row).toHaveTextContent('No title')
   })
@@ -260,7 +365,7 @@ describe('the rows', () => {
   it('an open-warning badge appears only on rows that have them', async () => {
     list.mockReturnValue(page([doc(1, { warning_count: 3 }), doc(2)]) as never)
     renderBrowse()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     expect(within(rows()[0]).getByText('3')).toBeInTheDocument()
     expect(within(rows()[1]).queryByText('0')).not.toBeInTheDocument()
@@ -282,7 +387,7 @@ describe('the rows', () => {
   it('pages through a long list', async () => {
     list.mockReturnValue(page([doc(1)], 120) as never)
     renderBrowse()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     await userEvent.click(screen.getByRole('button', { name: '۲' }))
 
@@ -293,7 +398,7 @@ describe('the rows', () => {
 describe('the keyboard', () => {
   it('arrow keys move a cursor and Enter opens the row under it', async () => {
     renderBrowse()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     fireEvent.keyDown(window, { key: 'ArrowDown' })
     fireEvent.keyDown(window, { key: 'ArrowDown' })
@@ -306,7 +411,7 @@ describe('the keyboard', () => {
 
   it('the cursor stops at both ends of the list', async () => {
     renderBrowse()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     for (let i = 0; i < 10; i++) fireEvent.keyDown(window, { key: 'ArrowDown' })
     fireEvent.keyDown(window, { key: 'Enter' })
@@ -316,7 +421,7 @@ describe('the keyboard', () => {
 
   it('arrow keys in the search box move the caret, not the cursor', async () => {
     renderBrowse()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'ArrowDown' })
 
@@ -325,7 +430,7 @@ describe('the keyboard', () => {
 
   it('Enter on a focused button presses that button — it does not also open a row', async () => {
     renderBrowse()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
     // The pointer rests on a row, which moves the cursor there…
     await userEvent.hover(rows()[0])
 
@@ -340,7 +445,7 @@ describe('the keyboard', () => {
 
   it('Enter with nothing under the cursor does nothing', async () => {
     renderBrowse()
-    await screen.findByText('34-04-01-M-U4-501')
+    await screen.findByText('340401MU4501')
 
     fireEvent.keyDown(window, { key: 'Enter' })
 
@@ -390,7 +495,7 @@ describe('loading, empty and failure', () => {
     renderBrowse('/browse?page=9')
 
     await waitFor(() => expect(currentLocation()).toContain('page=2'))
-    expect(await screen.findByText('34-04-01-M-U4-501')).toBeInTheDocument()
+    expect(await screen.findByText('340401MU4501')).toBeInTheDocument()
   })
 
   it('a failed load says so', async () => {
