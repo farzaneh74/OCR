@@ -1,0 +1,47 @@
+# Template only. Supply deployment values locally.
+
+name: naghshekhani
+
+services:
+  redis:
+    image: redis:7.4.11
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "${BIND_IP:?required}:8015:6379"
+    volumes:
+      - redisdata:/data
+
+  worker:
+    image: naghshekhani-app:sqlserver1
+    restart: unless-stopped
+    command: ["worker"]
+    env_file: .env
+    volumes:
+      - ${ARCHIVE_PATH}:/data/archive:ro
+    deploy:
+      replicas: 1
+    extra_hosts:
+      - "sqlserver:${SQLSERVER_IP:?required}"
+                                                                             
+  graph-worker:
+    image: naghshekhani-graph-worker:latest
+    restart: unless-stopped
+    command: ["graph-worker"]
+    env_file: .env
+    deploy:
+      replicas: 1
+
+  ingest-worker:
+    image: naghshekhani-app:sqlserver1
+    restart: unless-stopped
+    command: ["ingest-worker"]
+    env_file: .env
+    volumes:
+      - ${ARCHIVE_PATH}:/data/archive:ro
+    extra_hosts:
+      - "sqlserver:${SQLSERVER_IP:?required}"
+
+volumes:
+  redisdata:
+

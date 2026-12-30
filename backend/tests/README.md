@@ -234,6 +234,20 @@ The schema declares a `gin_trgm_ops` index, so the harness runs
 be allowed to do that. Without `--postgres` these tests are skipped, so CI never
 needs a database.
 
+## SQL Server
+
+Production runs on SQL Server. `tests/integration/test_sqlserver_database.py`
+checks what that needs without a server: the DDL compiled for SQL Server
+(NVARCHAR, DATETIME2, no ON DELETE, filtered unique indexes, index sizes), the
+emulated delete rules, the `in_ids` OPENJSON filter, the settings URL, and the
+schema creation and PostgreSQL copy. To run the whole suite against a real one
+(ODBC Driver 18 installed; the database is created and emptied for you):
+
+```bash
+export TEST_DATABASE_URL='mssql+pyodbc://sa:<password>@localhost:1433/naghshekhani_test?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes&LongAsMax=Yes'
+pytest --mssql
+```
+
 ### Neo4j, and the one thing the fake cannot check
 
 `fake_graph` is autouse: it replaces `sync_document` and points `get_driver` at

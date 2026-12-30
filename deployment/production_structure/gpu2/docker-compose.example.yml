@@ -1,0 +1,81 @@
+# Template only. Supply deployment values locally.
+version: "3.3"
+name: arash-llm
+
+x-gpu-all: &gpu-all
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "50m", max-file: "3", compress: "true" }
+
+services:
+  vllm:
+    image: ${VLLM_IMAGE:-vllm-irisa:v1.0.0}
+    container_name: ${VLLM_CONTAINER:-arash-llm}
+    profiles: ["vllm"]
+    <<: [*gpu-all, *logging]
+    restart: always
+    shm_size: ${VLLM_SHM_SIZE:-32g}
+    ulimits:
+      memlock: -1
+      nofile: { soft: 1048576, hard: 1048576 }
+    ports:
+      - "${VLLM_PORT:-8000}:8000"
+    volumes:
+      - ${MODEL_DIR:?set MODEL_DIR in .env}:/app/weights/model:ro
+    environment:
+      NCCL_DEBUG: ${NCCL_DEBUG:-WARN}
+      VLLM_LOGGING_LEVEL: ${VLLM_LOGGING_LEVEL:-INFO}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        exec vllm serve /app/weights/model
+        --served-model-name=${SERVED_MODEL_NAME:-Arash-LLM}
+        --host=0.0.0.0 --port=8000
+        --tensor-parallel-size=${TENSOR_PARALLEL_SIZE:-2}
+        --max-model-len=${MAX_MODEL_LEN:-32768}
+        --max-num-seqs=${MAX_NUM_SEQS:-4}
+        --gpu-memory-utilization=${GPU_MEMORY_UTILIZATION:-0.90}
+        ${VLLM_EXTRA_ARGS:-}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15m          # model load + CUDA graph capture
+
+
+  gpu-exporter:
+    image: utkuozdemir/nvidia_gpu_exporter:${NVIDIA_GPU_EXPORTER_TAG:-latest}
+    profiles: ["monitoring"]
+    <<: [*gpu-all, *logging]
+    restart: always
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: utility
+      NVIDIA_VISIBLE_DEVICES: all
+    ports:
+      - "${GPU_EXPORTER_PORT:-9835}:9835"
+
+  node-exporter:
+    image: prom/node-exporter:${NODE_EXPORTER_VERSION:-v1.9.1}
+    profiles: ["monitoring"]
+    <<: *logging
+    restart: always
+    network_mode: host
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=:${NODE_EXPORTER_PORT:-9100}
+      - --collector.textfile.directory=/textfile
+    volumes:
+      - /:/host:ro,rslave
+      - ${NODE_TEXTFILE_DIR:-/var/lib/node_exporter/textfile}:/textfile:ro
+

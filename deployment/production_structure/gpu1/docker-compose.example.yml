@@ -1,0 +1,97 @@
+# Template only. Supply deployment values locally.
+version: "3.3"
+name: arash-llm
+
+x-gpu-all: &gpu-all
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "50m", max-file: "3", compress: "true" }
+
+services:
+
+  llama:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    restart: unless-stopped
+    ports:
+      - "${BIND_IP:?required}:8021:8080"
+    volumes:
+      - ~/models/OCR:/models:ro
+    command: >
+      --model /models/dotsmocr-1.8b-bf16.gguf
+      --mmproj /models/mmproj-dotsmocr-bf16.gguf
+      --alias model --host 0.0.0.0 --port 8080
+      -ngl 99
+      --parallel 4
+      --ctx-size 262144
+      --cont-batching
+    <<: *gpu-all
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+
+
+
+
+  embedding:
+    image: naghshekhani-embedding:latest
+    restart: unless-stopped
+    environment:
+      HF_HUB_OFFLINE: 1
+    ports:
+      - "${BIND_IP:?required}:8022:8000"
+    <<: *gpu-all
+
+  detector:
+    image: naghshekhani-detector:latest
+    restart: unless-stopped
+    ports:
+      - "${BIND_IP:?required}:8023:8000"
+    volumes:
+      - ~/services/models:/models:ro
+    environment:
+      DETECTOR_MODEL_PATH: /models/best.pt
+      YOLO_OFFLINE: "True"
+    <<: *gpu-all
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+
+
+
+  gpu-exporter:
+    image: utkuozdemir/nvidia_gpu_exporter:${NVIDIA_GPU_EXPORTER_TAG:-latest}
+    <<: [*gpu-all, *logging]
+    restart: always
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: utility
+      NVIDIA_VISIBLE_DEVICES: all
+    ports:
+      - "${GPU_EXPORTER_PORT:-9835}:9835"
+
+  node-exporter:
+    image: prom/node-exporter:${NODE_EXPORTER_VERSION:-v1.9.1}
+    <<: *logging
+    restart: always
+    network_mode: host
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=:${NODE_EXPORTER_PORT:-9100}
+      - --collector.textfile.directory=/textfile
+    volumes:
+      - /:/host:ro,rslave
+      - ${NODE_TEXTFILE_DIR:-/var/lib/node_exporter/textfile}:/textfile:ro
+

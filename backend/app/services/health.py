@@ -309,12 +309,12 @@ def summary(db: Session, now: datetime | None = None, history: bool = True) -> d
     # and when anything was last seen down.
     keys = [s.key for s in enabled_services()]
     totals = db.execute(
-        select(func.count(ServiceCheck.id), func.sum(case((ServiceCheck.ok, 1), else_=0)))
+        select(func.count(ServiceCheck.id), func.sum(case((ServiceCheck.ok == True, 1), else_=0)))  # noqa: E712  (T-SQL: a BIT is not a condition)
         .where(ServiceCheck.service.in_(keys), ServiceCheck.checked_at >= since_days)
     ).one() if keys and history else (0, 0)
     last_outage = db.execute(
         select(func.max(ServiceCheck.checked_at))
-        .where(ServiceCheck.service.in_(keys), ServiceCheck.ok.is_(False))
+        .where(ServiceCheck.service.in_(keys), ServiceCheck.ok == False)  # noqa: E712
     ).scalar_one_or_none() if keys else None
 
     return {
@@ -332,7 +332,7 @@ def _state_since(db: Session, service: str, ok: bool) -> datetime | None:
     one that said otherwise."""
     flipped = db.execute(
         select(func.max(ServiceCheck.checked_at))
-        .where(ServiceCheck.service == service, ServiceCheck.ok.is_(not ok))
+        .where(ServiceCheck.service == service, ServiceCheck.ok == (not ok))
     ).scalar_one_or_none()
     query = select(func.min(ServiceCheck.checked_at)).where(ServiceCheck.service == service)
     if flipped is not None:

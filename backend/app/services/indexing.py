@@ -3,7 +3,7 @@
 Every path that can change which revision of a document is the latest one goes
 through here: ingest, correction, reset, retry, deleting a revision, deleting a
 document. There is exactly one function for it so that no caller can remember
-to update PostgreSQL and forget Neo4j.
+to update the database and forget Neo4j.
 
 "The index" means three projections of the latest revision, kept in step:
 
@@ -11,7 +11,7 @@ to update PostgreSQL and forget Neo4j.
   * the Neo4j reference graph
   * the Qdrant vector for the document
 
-All three are derived from PostgreSQL and can be rebuilt from it.
+Both are derived from the database (SQL Server) and can be rebuilt from it.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ log = get_logger(__name__)
 # decision and cannot leak into another request's.
 _PENDING_SYNCS = "pending_mirror_syncs"
 # The same for removals. A document dropped from Neo4j and Qdrant before the
-# commit is gone from both even when the commit then fails and PostgreSQL
+# commit is gone from both even when the commit then fails and the database
 # still holds it - and nothing puts it back until `reconcile_all` runs.
 _PENDING_DROPS = "pending_mirror_drops"
 
@@ -121,7 +121,7 @@ def _dispatch_graph_sync(document_id: int) -> None:
         sync_graph.apply_async(args=[document_id], queue="graph")
     except Exception as exc:
         # A broker that is briefly down must not fail the user's request; the
-        # graph is rebuilt from PostgreSQL by the reconcile command. Doubly so
+        # graph is rebuilt from the database by the reconcile command. Doubly so
         # here, where the request has already committed and cannot be undone.
         log.warning("Could not queue graph sync for document %s: %s", document_id, exc)
 
@@ -151,9 +151,9 @@ def _drop_from_graph(full_number: str) -> None:
 
 
 def reconcile_all(db: Session, batch_size: int = 500) -> dict:
-    """Rebuild the graph and the vector collection from PostgreSQL.
+    """Rebuild the graph and the vector collection from the database (SQL Server).
 
-    PostgreSQL is the source of truth; Neo4j and Qdrant are projections of it.
+    The database (SQL Server) is the source of truth; Neo4j and Qdrant are projections of it.
     If either falls behind — broker outage, a restore, a model change — this
     walks every document and re-syncs the ones that have a usable revision.
     Safe to run while the system is live, because each sync is idempotent.

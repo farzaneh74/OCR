@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, String, Text
+from sqlalchemy import Boolean, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.db.types import UTCDateTime
 from app.db.session import Base
 
 
@@ -24,7 +25,7 @@ class ServiceCheck(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What the check saw besides up/down - "16 replicas" for a worker (0009).
     detail: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
     __table_args__ = (
         Index("ix_service_checks_service_checked_at", "service", "checked_at"),

@@ -10,9 +10,10 @@ import time
 from datetime import date, datetime, time as dtime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import and_, case, false, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.db.types import in_ids
 from app.api.deps import get_current_user, require_superadmin
 from app.db.session import check_db_connection, get_db
 from app.models.document import (
@@ -75,7 +76,7 @@ def stats(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
         select(Revision.status, func.count(Revision.id)).group_by(Revision.status)
     ).all())
     edited = db.execute(
-        select(func.count(Revision.id)).where(Revision.is_edited.is_(True))
+        select(func.count(Revision.id)).where(Revision.is_edited == True)  # noqa: E712
     ).scalar_one()
 
     queue = {"workers_online": 0, "active_tasks": 0, "reserved_tasks": 0}
@@ -180,7 +181,8 @@ def rejected(
         stmt = stmt.where(rsn.in_(UNREADABLE_REASONS))
     if q and q.strip():
         ids = _matching_revision_ids(db, stmt, q)
-        stmt = stmt.where(Revision.id.in_(ids) if ids else false())
+        # Any number of ids: SQL Server takes 2100 parameters at most (app/db/types.py).
+        stmt = stmt.where(in_ids(Revision.id, ids))
 
     total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
     rows = db.execute(
@@ -335,7 +337,8 @@ def issues(
     def _narrow(stmt):
         if q and q.strip():
             ids = _matching_revision_ids(db, stmt, q)
-            stmt = stmt.where(Revision.id.in_(ids) if ids else false())
+            # Any number of ids: SQL Server takes 2100 parameters at most (app/db/types.py).
+            stmt = stmt.where(in_ids(Revision.id, ids))
         return stmt
 
     # The code facet: tally every sheet's log codes over the (searched) universe,
@@ -369,7 +372,7 @@ def issues(
     all_count = len(facet_rows)
 
     if code:
-        where = Revision.id.in_(matching_ids) if matching_ids else false()
+        where = in_ids(Revision.id, matching_ids)
     else:
         where = universe
 

@@ -86,11 +86,12 @@ def delete_avatar(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> UserMe:
-    if current_user.avatar_key:
-        storage.delete_object(current_user.avatar_key)
+    previous = current_user.avatar_key
+    if previous:
         current_user.avatar_key = None
         db.commit()
         db.refresh(current_user)
+        storage.delete_object(previous)
     return UserMe.of(current_user)
 
 
@@ -298,7 +299,7 @@ def update_user(
     if user.role == "superadmin" and user.is_active and leaves_no_superadmin:
         remaining = (
             db.query(User)
-            .filter(User.role == "superadmin", User.is_active.is_(True), User.id != user.id)
+            .filter(User.role == "superadmin", User.is_active == True, User.id != user.id)  # noqa: E712
             .count()
         )
         if remaining == 0:

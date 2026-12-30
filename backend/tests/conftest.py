@@ -60,6 +60,11 @@ _TEST_ENV = {
     # Nothing should reach these; they are set to obviously-dead values so that
     # a leak shows up as a fast connection refusal naming the host, rather than
     # as a test that quietly talks to a real service someone left running.
+    "MSSQL_HOST": "unreachable.test.invalid",
+    "MSSQL_PORT": "1433",
+    "MSSQL_DATABASE": "test",
+    "MSSQL_USER": "test",
+    "MSSQL_PASSWORD": "test",
     "PG_HOST": "unreachable.test.invalid",
     "PG_PORT": "5432",
     "PG_DBNAME": "test",
@@ -130,6 +135,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help=(
             "Run the DB-backed tests against a real PostgreSQL instead of SQLite. "
             "URL comes from $TEST_DATABASE_URL. Never used in CI — see tests/README.md."
+        ),
+    )
+    parser.addoption(
+        "--mssql",
+        action="store_true",
+        default=False,
+        help=(
+            "Run the DB-backed tests against a real SQL Server, the archive's "
+            "database, instead of SQLite. The schema is built the way production "
+            "builds it. URL comes from $TEST_DATABASE_URL (default: the sa login "
+            "on localhost:1433, database naghshekhani_test, ODBC Driver 18)."
         ),
     )
     parser.addoption(
@@ -273,6 +289,25 @@ def engine(request: pytest.FixtureRequest) -> Iterator[Engine]:
     operators, `ILIKE` folding non-ASCII, real concurrency — so mark those tests
     `@pytest.mark.postgres` and they will be skipped on the default engine.
     """
+    if request.config.getoption("--mssql"):
+        from app.db.schema import create_tables, ensure_database
+        from app.db.session import build_engine
+        url = os.environ.get(
+            "TEST_DATABASE_URL",
+            "mssql+pyodbc://sa:Test-Passw0rd@localhost:1433/naghshekhani_test"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes"
+            "&TrustServerCertificate=yes&LongAsMax=Yes",
+        )
+        # The application's own engine settings, on one connection, as the
+        # per-test rollback scheme needs; the database made as production makes it.
+        ms = build_engine(url, poolclass=StaticPool)
+        ensure_database(ms)
+        Base.metadata.drop_all(ms)
+        create_tables(ms)
+        yield ms
+        ms.dispose()
+        return
+
     if request.config.getoption("--postgres"):
         url = os.environ.get(
             "TEST_DATABASE_URL",
@@ -323,6 +358,12 @@ def _pin_app_engine(request: pytest.FixtureRequest, engine: Engine) -> Iterator[
     """
     if request.config.getoption("--postgres"):
         health_engine = engine
+    elif request.config.getoption("--mssql"):
+        # A second, unpooled engine: SELECT 1 must not take the test's connection.
+        from sqlalchemy.pool import NullPool
+        from app.db.session import build_engine
+        health_engine = build_engine(engine.url.render_as_string(hide_password=False),
+                                     poolclass=NullPool)
     else:
         from sqlalchemy.pool import NullPool
         health_engine = create_engine(

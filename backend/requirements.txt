@@ -13,6 +13,14 @@ email-validator==2.2.0
 
 # ── Storage ──────────────────────────────────────────────────────────────────
 sqlalchemy==2.0.36
+# SQL Server is the archive's database, reached through Microsoft's ODBC Driver
+# 18, which the Dockerfile installs from backend/docker/odbc. NOT pymssql: its
+# wheels bundle a Red Hat build of OpenSSL 1.1.1 that runs a FIPS self-test on a
+# FIPS-enabled host and aborts the process ("FATAL FIPS SELFTEST FAILURE").
+# The Dockerfile refuses to build an image that contains such a library.
+pyodbc==5.2.0
+# Only for `manage.py copy-from-postgres`, the one-time move of the old
+# PostgreSQL data into SQL Server. Nothing else connects to PostgreSQL.
 psycopg2-binary==2.9.10
 alembic==1.14.0
 minio==7.2.12

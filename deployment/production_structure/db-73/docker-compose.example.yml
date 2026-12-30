@@ -1,0 +1,113 @@
+# Template only. Supply deployment values locally.
+
+name: naghshekhani
+
+
+services:
+  
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?required}
+      MYSQL_USER: ${MYSQL_USER:?required}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?required}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?required}
+    volumes:
+      - mysqldata:/var/lib/mysql
+    ports:
+      - "${BIND_IP:?required}:8015:3306"
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    command: >
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_0900_bin
+      --default-time-zone=+00:00
+      --transaction-isolation=READ-COMMITTED
+      --max-connections=300
+      --innodb-buffer-pool-size=512M
+      --max-allowed-packet=256M
+      
+  postgres:
+    image: postgres:16.15
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DBNAME:?required}
+      POSTGRES_USER: ${PG_USER:?required}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "${BIND_IP:?required}:8011:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:?required} -d ${PG_DBNAME:?required}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    command: >
+      postgres -c max_connections=300
+               -c shared_buffers=1GB
+               -c work_mem=32MB
+               -c maintenance_work_mem=512MB
+
+  minio:
+    image: scnd/minio-mirror:RELEASE.2025-09-07T16-13-09Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?required}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?required}
+    volumes:
+      - type: bind
+        source: /minio-data/data
+        target: /data
+        bind: 
+          create_host_path: false
+
+    ports:
+      - "${BIND_IP:?required}:8012:9000"
+      - "${BIND_IP:?required}:80:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  neo4j:
+    image: neo4j:2026.09.0
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:?required}/${NEO4J_PASSWORD:?required}
+      NEO4J_server_memory_heap_max__size: 2G
+      NEO4J_server_memory_pagecache_size: 1G
+    volumes:
+      - neo4jdata:/data
+    ports:
+      - "${BIND_IP:?required}:8013:7687"
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.2
+    restart: unless-stopped
+    volumes:
+      - qdrantdata:/qdrant/storage
+    ports:
+      - "${BIND_IP:?required}:8014:6333"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+
+volumes:
+  mysqldata:
+  pgdata:
+  miniodata:
+  redisdata:
+  neo4jdata:
+  qdrantdata:
+

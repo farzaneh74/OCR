@@ -558,5 +558,5 @@ def test_a_package_of_forks_leaves_the_parent_holding_exactly_one_sheet(
     assert sum(d.revision_count for d in documents) == len(sheets)
     assert len({d.id for d in documents}) == len(sheets)
     assert db.execute(
-        select(func.count()).select_from(Revision).where(Revision.is_latest.is_(True))
+        select(func.count()).select_from(Revision).where(Revision.is_latest == True)  # noqa: E712
     ).scalar_one() == len(sheets)

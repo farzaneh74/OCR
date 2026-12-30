@@ -22,13 +22,19 @@ import enum
 from datetime import datetime
 
 from sqlalchemy import (
-    Boolean, DateTime, ForeignKey, Index, Integer, String, Text,
-    UniqueConstraint, event, func,
+    Boolean, ForeignKey, Index, Integer, String, Text,
+    UniqueConstraint, event, text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.db.types import JSONDoc, UTCDateTime, utcnow
 from app.db.session import Base
+
+
+def _not_sql_server(ddl, target, bind, **kw) -> bool:
+    """DDL condition: every database but SQL Server."""
+    return kw["dialect"].name != "mssql"
+
 
 
 class RevisionStatus(str, enum.Enum):
@@ -74,7 +80,7 @@ class Document(Base):
     contractor: Mapped[str | None] = mapped_column(String(256), nullable=True)
     size: Mapped[str | None] = mapped_column(String(8), nullable=True)
     scale: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    item_numbers: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    item_numbers: Mapped[list | None] = mapped_column(JSONDoc, nullable=True)
 
     latest_revision_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latest_revision_code: Mapped[str] = mapped_column(String(4), nullable=False, default="")
@@ -83,17 +89,17 @@ class Document(Base):
     # Projection bookkeeping — how many outgoing references the latest revision
     # has, and when the graph and the vector store last saw it.
     reference_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    graph_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    vector_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    graph_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    vector_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+        UTCDateTime(), server_default=utcnow(), nullable=False, index=True
     )
     # Indexed because it is the DEFAULT sort of GET /documents — without it the
     # archive's main list page is a sequential scan plus an external sort of
     # 800k rows on every page load, spilling to disk at work_mem=32MB.
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(),
+        UTCDateTime(), server_default=utcnow(), onupdate=utcnow(),
         nullable=False, index=True
     )
 
@@ -106,8 +112,11 @@ class Document(Base):
     __table_args__ = (
         Index("ix_documents_tree_path", "tree_group", "tree_unit", "tree_section",
               "tree_dept", "tree_subdept"),
+        # A trigram index exists only on PostgreSQL. SQL Server cannot index an
+        # NVARCHAR(max) column, and an index would not serve a `%…%` search anyway.
         Index("ix_documents_description_trgm", "description",
-              postgresql_using="gin", postgresql_ops={"description": "gin_trgm_ops"}),
+              postgresql_using="gin", postgresql_ops={"description": "gin_trgm_ops"},
+              ).ddl_if(dialect="postgresql"),
     )
 
     def __repr__(self) -> str:
@@ -153,9 +162,8 @@ class Revision(Base):
         String(8), nullable=False, server_default="image", default="image", index=True)
     # Unique, not merely indexed: de-duplication is enforced by the database
     # rather than by a check-then-insert that two concurrent scans can both win.
-    content_sha256: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, unique=True, index=True
-    )
+    # Unique among the revisions that have one: see __table_args__.
+    content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     file_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
     minio_key_original: Mapped[str | None] = mapped_column(String(512), nullable=True)
     minio_key_display: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -173,7 +181,7 @@ class Revision(Base):
     # What the pipeline said about this sheet: a list of objects, each with a
     # code, a severity ("warning" for the operator, "info" for superadmins) and
     # a review status. See app/pipeline/warnings.py.
-    warnings: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    warnings: Mapped[list | None] = mapped_column(JSONDoc, nullable=True)
     # Open warnings, never info. Kept in step with `warnings` by the listener at
     # the bottom of this module, and stored rather than computed because it is
     # the filter and the badge of the main document list — counting inside a
@@ -194,7 +202,7 @@ class Revision(Base):
     # how many sheets were processed on a given day; the dashboard's trend
     # needs exactly that. Back-filled from `updated_at` by migration 0010.
     processed_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, index=True)
+        UTCDateTime(), nullable=True, index=True)
     # How many times the pipeline has STARTED on this sheet. Incremented and
     # committed on entry, before any model call, so it survives the worker
     # being killed mid-sheet.
@@ -213,17 +221,17 @@ class Revision(Base):
     # *_raw always holds the model's own output. The un-suffixed columns hold
     # the current truth, which is the same thing until a user edits it. Keeping
     # both means a correction never destroys what the pipeline actually said.
-    title_block: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    title_block_raw: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    text_structured: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    text_structured_raw: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    title_block: Mapped[dict | None] = mapped_column(JSONDoc, nullable=True)
+    title_block_raw: Mapped[dict | None] = mapped_column(JSONDoc, nullable=True)
+    text_structured: Mapped[dict | None] = mapped_column(JSONDoc, nullable=True)
+    text_structured_raw: Mapped[dict | None] = mapped_column(JSONDoc, nullable=True)
 
     # Full per-stage trace from process_image(). Worker/API side only — this is
     # never sent to the panel.
-    stages: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    stages: Mapped[dict | None] = mapped_column(JSONDoc, nullable=True)
 
     is_edited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
-    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    edited_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     edited_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -233,14 +241,25 @@ class Revision(Base):
     )
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+        UTCDateTime(), server_default=utcnow(), nullable=False, index=True
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+        UTCDateTime(), server_default=utcnow(), onupdate=utcnow(), nullable=False
     )
 
     __table_args__ = (
-        UniqueConstraint("document_id", "revision_code", name="uq_revision_per_document"),
+        # One revision per code per document. A set-aside sheet has no document,
+        # and any number of them may share a code: PostgreSQL and SQLite let NULLs
+        # through a unique constraint, SQL Server lets one through. So on SQL
+        # Server the same rule is a unique index over the rows with a document.
+        UniqueConstraint("document_id", "revision_code", name="uq_revision_per_document",
+                         ).ddl_if(callable_=_not_sql_server),
+        Index("uq_revision_per_document", "document_id", "revision_code", unique=True,
+              mssql_where=text("document_id IS NOT NULL")).ddl_if(dialect="mssql"),
+        # Unique among the revisions that have a hash (a sheet's file hash is
+        # what spots a duplicate upload); filtered on SQL Server, as above.
+        Index("ix_revisions_content_sha256", "content_sha256", unique=True,
+              mssql_where=text("content_sha256 IS NOT NULL")),
         Index("ix_revisions_doc_latest", "document_id", "is_latest"),
     )
 
@@ -292,7 +311,7 @@ class WarningReview(Base):
     user_full_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+        UTCDateTime(), server_default=utcnow(), nullable=False, index=True
     )
 
     def __repr__(self) -> str:
@@ -322,7 +341,7 @@ class RevisionEdit(Base):
     revision_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
     # edit | reset | reject | unreject | reprocess | delete
     action: Mapped[str] = mapped_column(String(16), nullable=False)
-    changes: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    changes: Mapped[list | None] = mapped_column(JSONDoc, nullable=True)
     warning_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     warning_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     user_id: Mapped[int | None] = mapped_column(
@@ -332,7 +351,7 @@ class RevisionEdit(Base):
     user_full_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+        UTCDateTime(), server_default=utcnow(), nullable=False, index=True
     )
 
     def __repr__(self) -> str:
@@ -361,9 +380,9 @@ class IngestBatch(Base):
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+        UTCDateTime(), server_default=utcnow(), nullable=False, index=True
     )
-    finished_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_scan_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     def __repr__(self) -> str:
         return f"<IngestBatch {self.uuid[:8]} {self.source} queued={self.queued}>"

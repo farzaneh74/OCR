@@ -26,7 +26,7 @@ async def lifespan(app: FastAPI):
     # Schema is owned by Alembic. `alembic upgrade head` runs in the container
     # entrypoint; creating tables here as well would let the two disagree.
     if not check_db_connection():
-        log.error("PostgreSQL is unreachable — start it, then restart the API")
+        log.error("SQL Server is unreachable — start it, then restart the API")
 
     try:
         from app.services.storage import ensure_bucket

@@ -18,10 +18,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.db.types import JSONDoc, UTCDateTime
 from app.db.session import Base
 
 
@@ -54,10 +54,10 @@ class ProcessingRun(Base):
 
     # When the sheet was put on the queue, as far as the revision row says:
     # its `updated_at` at the moment the worker picked it up.
-    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+    queued_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False,
                                                  index=True)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     outcome: Mapped[str] = mapped_column(String(16), nullable=False,
@@ -77,9 +77,9 @@ class ProcessingRun(Base):
     text_regions: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # [{key, label, started_ms, ms}] - offsets from `started_at`.
-    stages: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    stages: Mapped[list | None] = mapped_column(JSONDoc, nullable=True)
     # [{kind, stage, started_ms, ms, ok, error, prompt_tokens, completion_tokens}]
-    calls: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    calls: Mapped[list | None] = mapped_column(JSONDoc, nullable=True)
 
     __table_args__ = (
         Index("ix_processing_runs_outcome_started", "outcome", "started_at"),

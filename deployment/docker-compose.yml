@@ -47,9 +47,49 @@ x-gpu: &gpu
 
 services:
   # ── Data ──────────────────────────────────────────────────────────────────
+  # The archive's database: SQL Server 2022.
+  #
+  # The RHEL-based image, not the default Ubuntu one: the servers run with the
+  # kernel in FIPS mode, and Red Hat's OpenSSL in this image passes the FIPS
+  # self-test that mode demands. MSSQL_IMAGE picks another.
+  #
+  # MSSQL_PID is the edition. Express is free for production but holds at most
+  # 10 GB per database - too small for the whole archive with its OCR text.
+  # For production use the edition you are licensed for (Standard, Enterprise,
+  # or a product key). Developer is free but not for production use.
+  #
+  # The container creates no application database: the api creates it on its
+  # first start (app/db/schema.py), as the sa login.
+  sqlserver:
+    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/rhel/server:2022-latest}
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?set MSSQL_SA_PASSWORD in .env - at least 8 characters with upper case, lower case, a digit and a symbol}
+      MSSQL_PID: ${MSSQL_PID:-Express}
+      MSSQL_TCP_PORT: ${MSSQL_PORT:-1433}
+      MSSQL_MEMORY_LIMIT_MB: ${MSSQL_MEMORY_LIMIT_MB:-4096}
+    volumes:
+      - mssqldata:/var/opt/mssql
+    ports:
+      - "${MSSQL_BIND:-127.0.0.1}:${MSSQL_HOST_PORT:-1433}:${MSSQL_PORT:-1433}"
+    healthcheck:
+      # sqlcmd moved to mssql-tools18 (which needs -C for the server's own
+      # certificate) in recent images; older ones have mssql-tools.
+      test: ["CMD-SHELL", "if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then /opt/mssql-tools18/bin/sqlcmd -C -S localhost,$${MSSQL_TCP_PORT} -U sa -P \"$${MSSQL_SA_PASSWORD}\" -b -Q 'SELECT 1' -o /dev/null; else /opt/mssql-tools/bin/sqlcmd -S localhost,$${MSSQL_TCP_PORT} -U sa -P \"$${MSSQL_SA_PASSWORD}\" -b -Q 'SELECT 1' -o /dev/null; fi"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+
+  # The OLD database, kept only to copy its data into SQL Server once
+  # (deployment/README.md, "Moving from PostgreSQL to SQL Server"). It starts only
+  # when asked for: `docker compose --profile legacy-postgres up -d postgres`.
+  # Its volume, pgdata, is kept until you delete it yourself.
   postgres:
     image: postgres:16-alpine
-    restart: unless-stopped
+    profiles: ["legacy-postgres"]
+    restart: "no"
     environment:
       POSTGRES_DB: ${PG_DBNAME:-naghshekhani}
       POSTGRES_USER: ${PG_USER:-admin}
@@ -129,7 +169,7 @@ services:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
     restart: unless-stopped
     ports:
-      # Loopback only, like postgres/neo4j/qdrant. Nothing needs this reachable
+      # Loopback only, like sqlserver/neo4j/qdrant. Nothing needs this reachable
       # from the plant LAN — the pipeline dials it by service name over the
       # compose network — and it has no authentication (OCR_API_KEY=not-needed),
       # so publishing it on 0.0.0.0 offered free inference to anyone on the
@@ -194,14 +234,15 @@ services:
       - ./models/vllm:/models:ro
     environment:
       HF_HUB_OFFLINE: "1"
+    # On 2×RTX 5090 the 35 GB model needs both cards — replace the two lines
+    # in the command with `--tensor-parallel-size 2` and
+    # `--gpu-memory-utilization 0.6` (0.6 leaves room for the co-resident
+    # OCR/embedding/detector; see the top GPU NOTE). Keep TP=1 only on a single
+    # 80 GB card. Not inside `command`: there a comment becomes part of it.
     command: >
       --model /models
       --served-model-name Arash-LLM
       --port 8000
-      # On 2×RTX 5090 the 35 GB model needs both cards — replace the two lines
-      # below with `--tensor-parallel-size 2` and `--gpu-memory-utilization 0.6`
-      # (0.6 leaves room for the co-resident OCR/embedding/detector; see the top
-      # GPU NOTE). Keep TP=1 only on a single 80 GB card.
       --tensor-parallel-size 1
       --max-model-len 32768
       --gpu-memory-utilization 0.85
@@ -267,7 +308,7 @@ services:
     command: ["api"]
     env_file: .env
     depends_on:
-      postgres: { condition: service_healthy }
+      sqlserver: { condition: service_healthy }
       minio:    { condition: service_started }
       redis:    { condition: service_started }
       qdrant:   { condition: service_started }
@@ -326,7 +367,7 @@ services:
   # The Neo4j and Qdrant mirror syncs. Split out of `worker`, which used to
   # consume `pipeline,graph` in one process: with prefetch 1 and concurrency 1,
   # each sync waited behind a sheet that takes minutes, so both projections ran
-  # minutes behind PostgreSQL for no reason at all. Every sheet produces two of
+  # minutes behind SQL Server for no reason at all. Every sheet produces two of
   # these, so they are twice as numerous as the sheets and individually
   # thousands of times faster.
   #
@@ -376,6 +417,7 @@ services:
       - "3000:80"
 
 volumes:
+  mssqldata:
   pgdata:
   redisdata:
   miniodata:

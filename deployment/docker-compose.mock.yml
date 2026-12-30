@@ -11,14 +11,14 @@
 # else in the stack knows the difference, and neither docker-compose.yml nor a
 # single application file needs to change.
 #
-# Everything else — postgres, redis, minio, neo4j, qdrant, api, worker,
+# Everything else — sqlserver, redis, minio, neo4j, qdrant, api, worker,
 # graph-worker, ingest-worker, frontend, nginx — comes from docker-compose.yml
 # untouched and runs for real. This is the full system with canned models, not a
 # partial stack, and it needs no NVIDIA runtime anywhere.
 #
 # ONE HONEST CAVEAT
 #   The answers are canned. A stack started this way will happily ingest an
-#   archive and fill Postgres, Neo4j and Qdrant with invented drawing numbers,
+#   archive and fill SQL Server, Neo4j and Qdrant with invented drawing numbers,
 #   every sheet carrying the same three detected regions. Every /health and
 #   /v1/models response says `"mock": true` so an operator can tell in one curl
 #   — but never point this at real data you intend to keep.

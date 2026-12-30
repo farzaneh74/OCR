@@ -1,0 +1,22 @@
+# Template only. Supply deployment values locally.
+
+name: naghshekhani
+
+services:
+  frontend:
+    image: naghshekhani-frontend:mysql
+    restart: unless-stopped
+    
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on:
+      - frontend
+    environment:
+      API_UPSTREAM: ${API_UPSTREAM:?required}
+      FRONTEND_UPSTREAM: ${FRONTEND_UPSTREAM:-http://frontend:3000}
+    volumes:
+      - /work/services/nginx:/etc/nginx/conf.d:ro
+    ports:
+      - "80:80"
+

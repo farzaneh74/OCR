@@ -18,7 +18,7 @@
                     └──────┬───────┘
                            │ /api
                     ┌──────▼───────┐        ┌────────────┐
-                    │   FastAPI    │───────▶│ PostgreSQL │  source of truth
+                    │   FastAPI    │───────▶│ SQL Server │  source of truth
                     │     API      │        └────────────┘
                     └──────┬───────┘        ┌────────────┐
                            │                │   MinIO    │  sheet images
@@ -42,7 +42,7 @@
 └─────────┘ └─────────┘ └─────────┘ └─────────┘   and nothing else
 ```
 
-PostgreSQL is the source of truth. Neo4j is a projection of it and can be
+SQL Server is the source of truth. Neo4j is a projection of it and can be
 rebuilt at any time with `manage.py reconcile-graph`.
 
 ---

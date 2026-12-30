@@ -1,0 +1,65 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel)/.codex/hooks/memory.py\"",
+            "commandWindows": "py -3 -I -B -c \"import subprocess,runpy;runpy.run_path(subprocess.check_output(['git','rev-parse','--show-toplevel']).decode().strip()+'/.codex/hooks/memory.py',run_name='__main__')\"",
+            "timeout": 8,
+            "additionalContextLimit": 5000
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel)/.codex/hooks/memory.py\"",
+            "commandWindows": "py -3 -I -B -c \"import subprocess,runpy;runpy.run_path(subprocess.check_output(['git','rev-parse','--show-toplevel']).decode().strip()+'/.codex/hooks/memory.py',run_name='__main__')\"",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel)/.codex/hooks/memory.py\"",
+            "commandWindows": "py -3 -I -B -c \"import subprocess,runpy;runpy.run_path(subprocess.check_output(['git','rev-parse','--show-toplevel']).decode().strip()+'/.codex/hooks/memory.py',run_name='__main__')\"",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel)/.codex/hooks/memory.py\"",
+            "commandWindows": "py -3 -I -B -c \"import subprocess,runpy;runpy.run_path(subprocess.check_output(['git','rev-parse','--show-toplevel']).decode().strip()+'/.codex/hooks/memory.py',run_name='__main__')\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel)/.codex/hooks/memory.py\"",
+            "commandWindows": "py -3 -I -B -c \"import subprocess,runpy;runpy.run_path(subprocess.check_output(['git','rev-parse','--show-toplevel']).decode().strip()+'/.codex/hooks/memory.py',run_name='__main__')\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

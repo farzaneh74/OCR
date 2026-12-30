@@ -2,13 +2,13 @@
 
 One point per document, carrying a multimodal vector of its latest revision —
 extracted text fused with the sheet image — plus enough payload to filter
-without a round trip to PostgreSQL.
+without a round trip to the database.
 
 Nothing reads from this yet — search is not built. It is kept current from the
 moment documents start arriving so that when search is switched on, the archive
 is already indexed instead of needing an 800k-document backfill.
 
-Like the graph, this is a projection: PostgreSQL is the source of truth and the
+Like the graph, this is a projection: the database (SQL Server) is the source of truth and the
 collection can be rebuilt from it at any time.
 """
 from __future__ import annotations

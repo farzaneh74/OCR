@@ -1,8 +1,11 @@
 #!/usr/bin/env python
 """Operational commands.
 
+    python manage.py migrate              # create or upgrade the SQL Server schema
+    python manage.py copy-from-postgres   # move the old PostgreSQL data into SQL Server, once
+    python manage.py copy-from-postgres --replace   # delete what SQL Server holds, copy again
     python manage.py createsuperuser
-    python manage.py reconcile-graph      # rebuild Neo4j from PostgreSQL
+    python manage.py reconcile-graph      # rebuild Neo4j from the database
     python manage.py reconcile-vectors    # re-queue documents that have no vector
     python manage.py reindex              # recompute every document's latest revision
     python manage.py requeue-pending      # re-send stuck sheets to the workers
@@ -35,6 +38,38 @@ def _session():
     return _ensure_session_factory()()
 
 
+def migrate() -> None:
+    """Create the schema on a new database, or upgrade an existing one."""
+    from app.db.schema import migrate as run
+    from app.db.session import _ensure_engine
+    print(f"schema {run(_ensure_engine())}")
+
+
+def copy_from_postgres() -> None:
+    """Copy every table of the old PostgreSQL database (PG_* settings) into the
+    SQL Server one (MSSQL_* settings). Its database and tables are created first if needed."""
+    from app.db.copy_data import CopyError, copy_database
+    from app.db.schema import migrate as run
+    from app.db.session import build_engine
+
+    # fast_executemany: pyodbc sends a whole batch of rows in one round trip
+    # instead of one per row - hours become minutes on a large archive.
+    target = build_engine(settings.database_url, fast_executemany=True)
+    source = build_engine(settings.postgres_url)
+    print(f"from {source.url.render_as_string(hide_password=True)}")
+    print(f"into {target.url.render_as_string(hide_password=True)}")
+    print(f"schema {run(target)}")
+    try:
+        copied = copy_database(source, target, replace="--replace" in sys.argv[2:])
+    except CopyError as exc:
+        print(f"stopped: {exc}")
+        sys.exit(1)
+    finally:
+        source.dispose()
+        target.dispose()
+    print(f"done: {sum(copied.values())} rows in {len(copied)} tables, every count checked")
+
+
 def createsuperuser() -> None:
     db = _session()
     try:
@@ -57,7 +92,7 @@ def createsuperuser() -> None:
 
 
 def reconcile_graph() -> None:
-    """PostgreSQL is the source of truth; this rebuilds Neo4j from it."""
+    """The database (SQL Server) is the source of truth; this rebuilds Neo4j from it."""
     db = _session()
     try:
         from app.services.indexing import reconcile_all
@@ -443,6 +478,8 @@ def _rewrite_contractors(db, head_of: dict[str, str]) -> int:
 
 
 COMMANDS = {
+    "migrate": migrate,
+    "copy-from-postgres": copy_from_postgres,
     "createsuperuser": createsuperuser,
     "reconcile-graph": reconcile_graph,
     "reconcile-vectors": reconcile_vectors,

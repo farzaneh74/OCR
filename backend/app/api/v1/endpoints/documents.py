@@ -10,7 +10,7 @@ import copy
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.api.deps import get_current_user, require_admin_or_above, require_superadmin
@@ -373,7 +373,8 @@ def _filtered(stmt, *, path, q, has_warnings, attention=None, size=(), contracto
             .where(User.username.in_(uploader))))
     if edited is not None:
         flag = func.coalesce(Revision.is_edited, False)
-        stmt = stmt.where(flag.is_(True) if edited else flag.is_(False))
+        # `= 1`, not `IS TRUE`: SQL Server has no boolean literal to compare with IS.
+        stmt = stmt.where(flag == True if edited else flag == False)  # noqa: E712
     if multi_revision is not None:
         stmt = stmt.where(Document.revision_count > 1 if multi_revision
                           else Document.revision_count <= 1)
@@ -427,7 +428,8 @@ def document_facets(
     # Every one is listed, a zero included, so the filter always offers the same
     # five choices.
     format_counts = db.execute(
-        select(*[func.count().filter(_extension_is(ext)) for ext in FILE_FORMATS])
+        # COUNT(CASE …) rather than COUNT(*) FILTER (…), which SQL Server lacks.
+        select(*[func.count(case((_extension_is(ext), 1))) for ext in FILE_FORMATS])
         .select_from(Document)
         .join(base, base.c.id == Document.id)
         .join(Revision, Document.latest_revision_id == Revision.id)
@@ -436,7 +438,7 @@ def document_facets(
     return {
         "total": count(),
         "warned": count(func.coalesce(Revision.open_warning_count, 0) > 0),
-        "edited": count(func.coalesce(Revision.is_edited, False).is_(True)),
+        "edited": count(func.coalesce(Revision.is_edited, False) == True),  # noqa: E712
         "multi_revision": count(Document.revision_count > 1),
         "untitled": count(or_(Document.description.is_(None), Document.description == "")),
         # The dashboard's attention categories, so the archive's filter panel can
@@ -1110,6 +1112,16 @@ def revision_image(
     return StreamingResponse(stream, media_type=content_type, headers=headers)
 
 
+def _delete_files(keys: list[str | None]) -> None:
+    """Remove a deleted sheet's files, once the database has committed.
+
+    Never before: when the commit failed, the files were already gone and the
+    sheet was still in the list, with nothing left to show or process.
+    """
+    for key in keys:
+        storage.delete_object(key)
+
+
 @router.delete("/revisions/{revision_uuid}", status_code=200,
                summary="Delete a single revision")
 def delete_revision(
@@ -1136,13 +1148,13 @@ def delete_revision(
     # The logs outlive the revision (their link to it is set to NULL), and
     # the deletion itself is one more entry in them.
     edit_service.log(db, revision, user, edit_service.DELETE, [])
-    storage.delete_object(revision.minio_key_original)
-    storage.delete_object(revision.minio_key_display)
+    files = [revision.minio_key_original, revision.minio_key_display]
     db.delete(revision)
     db.flush()
 
     if document is None:
         db.commit()
+        _delete_files(files)
         return {"deleted": revision_uuid, "document_deleted": False}
 
     remaining = db.execute(
@@ -1154,11 +1166,13 @@ def delete_revision(
         indexing.drop_document_everywhere(db, document)
         db.delete(document)
         db.commit()
+        _delete_files(files)
         return {"deleted": revision_uuid, "document_deleted": True,
                 "document": full_number}
 
     indexing.reindex_document(db, document)
     db.commit()
+    _delete_files(files)
     db.refresh(document)
     return {
         "deleted": revision_uuid,
@@ -1181,12 +1195,13 @@ def delete_document(
     if document is None:
         raise NotFoundError("Document")
 
+    files = []
     for revision in document.revisions:
         edit_service.log(db, revision, user, edit_service.DELETE, [],
                          note="the whole document was deleted")
-        storage.delete_object(revision.minio_key_original)
-        storage.delete_object(revision.minio_key_display)
+        files += [revision.minio_key_original, revision.minio_key_display]
 
     indexing.drop_document_everywhere(db, document)
     db.delete(document)
     db.commit()
+    _delete_files(files)

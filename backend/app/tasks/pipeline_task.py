@@ -171,6 +171,20 @@ def _empty_text_structure() -> dict:
             "other_texts": []}
 
 
+def _smaller_picture(image):
+    """A PDF page at `pdf_display_dpi`, in eight shades of grey.
+
+    Only what the panel shows: the models have already read the full-size page,
+    and the PDF itself is kept, so a full-size picture can always be made again.
+    """
+    dpi = settings.pdf_display_dpi
+    if not 0 < dpi < settings.pdf_render_dpi:
+        return image
+    ratio = dpi / settings.pdf_render_dpi
+    size = (max(1, round(image.width * ratio)), max(1, round(image.height * ratio)))
+    return image.convert("L").resize(size, Image.Resampling.LANCZOS).quantize(8)
+
+
 def _store_display_image(revision, result, source, logger, *, always=False) -> None:
     """Save the straightened sheet, so the panel is never handed a sideways scan.
 
@@ -188,7 +202,7 @@ def _store_display_image(revision, result, source, logger, *, always=False) -> N
         turn is lossless either way — this is about not overwriting the
         archival record of the physical scan.
 
-    `always` overrides the first choice: a PDF's stored original is the PDF
+    `always` (a PDF) overrides the first choice: a PDF's stored original is the PDF
     itself, which the image viewer cannot show, so its rendered first page is
     saved as the display copy whether or not the page needed turning.
     """
@@ -203,6 +217,8 @@ def _store_display_image(revision, result, source, logger, *, always=False) -> N
     oriented = result.get("_image")
     if oriented is None:
         oriented = source.rotate(-degrees, expand=True)
+    if always:
+        oriented = _smaller_picture(oriented)
 
     buffer = io.BytesIO()
     oriented.save(buffer, format="PNG")

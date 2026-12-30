@@ -7,7 +7,7 @@
 #
 # ┌──────────────────────────────────────────────────────────────────────────┐
 # │ WHAT IS REAL                                                             │
-# │   postgres, redis, minio, neo4j, qdrant   — the actual databases         │
+# │   sqlserver, redis, minio, neo4j, qdrant  — the actual databases         │
 # │   api, worker, ingest-worker, frontend    — the actual application       │
 # │   nginx                                   — the panel's front door       │
 # │                                                                          │
@@ -101,9 +101,49 @@ x-app: &app
 
 services:
   # ══ Data ═══════════════════════════════════════════════════════════════════
+  # The archive's database: SQL Server 2022.
+  #
+  # The RHEL-based image, not the default Ubuntu one: the servers run with the
+  # kernel in FIPS mode, and Red Hat's OpenSSL in this image passes the FIPS
+  # self-test that mode demands. MSSQL_IMAGE picks another.
+  #
+  # MSSQL_PID is the edition. Express is free for production but holds at most
+  # 10 GB per database - too small for the whole archive with its OCR text.
+  # For production use the edition you are licensed for (Standard, Enterprise,
+  # or a product key). Developer is free but not for production use.
+  #
+  # The container creates no application database: the api creates it on its
+  # first start (app/db/schema.py), as the sa login.
+  sqlserver:
+    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/rhel/server:2022-latest}
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?set MSSQL_SA_PASSWORD in .env - at least 8 characters with upper case, lower case, a digit and a symbol}
+      MSSQL_PID: ${MSSQL_PID:-Developer}
+      MSSQL_TCP_PORT: ${MSSQL_PORT:-1433}
+      MSSQL_MEMORY_LIMIT_MB: ${MSSQL_MEMORY_LIMIT_MB:-2048}
+    volumes:
+      - mssqldata:/var/opt/mssql
+    ports:
+      - "${MSSQL_BIND:-127.0.0.1}:${MSSQL_HOST_PORT:-1434}:${MSSQL_PORT:-1433}"
+    healthcheck:
+      # sqlcmd moved to mssql-tools18 (which needs -C for the server's own
+      # certificate) in recent images; older ones have mssql-tools.
+      test: ["CMD-SHELL", "if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then /opt/mssql-tools18/bin/sqlcmd -C -S localhost,$${MSSQL_TCP_PORT} -U sa -P \"$${MSSQL_SA_PASSWORD}\" -b -Q 'SELECT 1' -o /dev/null; else /opt/mssql-tools/bin/sqlcmd -S localhost,$${MSSQL_TCP_PORT} -U sa -P \"$${MSSQL_SA_PASSWORD}\" -b -Q 'SELECT 1' -o /dev/null; fi"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+
+  # The OLD database, kept only to copy its data into SQL Server once
+  # (deployment/README.md, "Moving from PostgreSQL to SQL Server"). It starts only
+  # when asked for: `docker compose --profile legacy-postgres up -d postgres`.
+  # Its volume, pgdata, is kept until you delete it yourself.
   postgres:
     image: postgres:16-alpine
-    restart: unless-stopped
+    profiles: ["legacy-postgres"]
+    restart: "no"
     environment:
       POSTGRES_DB: ${PG_DBNAME:-naghshekhani}
       POSTGRES_USER: ${PG_USER:-admin}
@@ -242,7 +282,7 @@ services:
     <<: *app
     command: ["api"]
     depends_on:
-      postgres: { condition: service_healthy }
+      sqlserver: { condition: service_healthy }
       minio:    { condition: service_healthy }
       redis:    { condition: service_started }
       qdrant:   { condition: service_healthy }
@@ -293,7 +333,7 @@ services:
 
   # The Neo4j and Qdrant mirror syncs, on their own worker. They used to share
   # the pipeline worker, where each one waited behind a sheet that takes
-  # minutes — so both projections ran minutes behind PostgreSQL for no reason.
+  # minutes — so both projections ran minutes behind SQL Server for no reason.
   # Needs no model server: it reads the database and writes the two mirrors.
   graph-worker:
     <<: *app
@@ -323,7 +363,7 @@ services:
     profiles: ["tools"]
     restart: "no"
     depends_on:
-      postgres: { condition: service_healthy }
+      sqlserver: { condition: service_healthy }
       minio:    { condition: service_started }
     entrypoint: ["bash", "/entrypoint.sh", "python", "/tools/draw_detections.py", "--out", "/out"]
     volumes:
@@ -356,6 +396,7 @@ services:
       - "${FRONTEND_HOST_PORT:-3000}:80"
 
 volumes:
+  mssqldata:
   pgdata:
   redisdata:
   miniodata:

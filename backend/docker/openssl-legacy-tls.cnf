@@ -1,0 +1,18 @@
+# OpenSSL settings for an OLD SQL Server only (2014 and earlier without the
+# TLS 1.2 updates), which offers TLS 1.0/1.1 or a SHA-1 / 1024-bit certificate.
+# Debian's OpenSSL 3 refuses those by default, and the ODBC driver then reports
+# "SSL Provider: ... unsupported protocol" or "... legacy sigalg disallowed".
+#
+# Used only when MSSQL_LEGACY_TLS=true (docker/entrypoint.sh sets OPENSSL_CONF
+# to this file). A current SQL Server needs none of it: leave it off.
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol = TLSv1
+CipherString = DEFAULT@SECLEVEL=0

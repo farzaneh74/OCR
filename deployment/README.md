@@ -74,7 +74,8 @@ Then, at minimum:
 | `SECRET_KEY` | **Required.** The API refuses to start outside development while it is empty or a placeholder. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(64))"` |
 | `BOOTSTRAP_ADMIN_PASSWORD` | **Required on the first start.** There is no default login: the first superadmin is created from this, only while the users table is empty. Clear it once the account exists |
 | `CORS_ALLOWED_ORIGINS` | The panel's real origin, e.g. `http://panel.plant.local`, not `*` |
-| `PG_PASSWORD`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `NEO4J_PASSWORD` | Change them from the defaults |
+| `MSSQL_PASSWORD`, `MSSQL_SA_PASSWORD`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `NEO4J_PASSWORD` | Change them from the defaults. `MSSQL_SA_PASSWORD` only takes effect when the `mssqldata` volume is first created, and SQL Server refuses a weak one |
+| `MSSQL_PID` | The SQL Server edition you are licensed for. The default, Express, is free but limited to 10 GB per database |
 | `ARCHIVE_PATH` | The drawing archive on the host. Mounted read-only at `/data/archive` |
 | `PROMETHEUS_URL` | The Prometheus the monitoring pages read servers, GPUs and model servers from. Empty: those pages say it is not configured |
 
@@ -195,9 +196,64 @@ file for everything else. Needs Docker Compose v2.24 or newer.
 docker compose exec api python manage.py stats
 docker compose exec api python manage.py createsuperuser
 docker compose exec api python manage.py requeue-pending    # after a worker crash
-docker compose exec api python manage.py reconcile-graph    # rebuild Neo4j from PostgreSQL
+docker compose exec api python manage.py reconcile-graph    # rebuild Neo4j from SQL Server
 docker compose exec api python manage.py reindex            # after a manual database edit
 ```
+
+### SQL Server
+
+The archive's database is SQL Server 2022 (the `sqlserver` service; the
+RHEL-based image, whose OpenSSL passes the FIPS self-test on servers that run
+in FIPS mode). The api creates the database on its first start, and every
+table in it. To use a SQL Server you already run instead, set `MSSQL_HOST` and
+`MSSQL_PORT` to it in `.env`; the login needs rights to create the database,
+or a DBA creates an empty one with that name first and makes the login
+`db_owner` in it. It must be SQL Server 2016 or newer, with the database at
+compatibility level 130 or higher and `READ_COMMITTED_SNAPSHOT` on.
+
+The backend image reaches it through Microsoft's ODBC Driver 18, installed from
+`backend/docker/odbc` (no apt needed during the build). The build refuses any
+library that would abort the process on a FIPS-enabled server with
+"FATAL FIPS SELFTEST FAILURE", which is what `pymssql` does.
+
+### Moving from PostgreSQL to SQL Server
+
+A server that ran the PostgreSQL version moves its data across once.
+PostgreSQL is kept, stopped, behind the `legacy-postgres` profile until you are
+satisfied; its `pgdata` volume is never deleted for you.
+
+On the server that runs the database (`api`):
+
+```bash
+# 1. While the old version still runs: a backup, and nothing writing.
+docker compose exec -T postgres pg_dump -U admin naghshekhani > naghshekhani-postgres.sql
+docker compose stop api worker graph-worker ingest-worker
+
+# 2. The new code, and the SQL Server settings in .env (see .env.example,
+#    "SQL Server"). Keep the PG_* lines as they are: the copy reads the old
+#    database through them.
+git pull
+docker compose build api worker graph-worker ingest-worker
+
+# 3. Start SQL Server and the old PostgreSQL, then copy. The copy creates the
+#    database and every table, copies each table, and checks that every one has
+#    as many rows as before. It stops without writing if SQL Server already
+#    holds data (add --replace to delete that and copy again).
+docker compose --profile legacy-postgres up -d sqlserver postgres
+docker compose --profile legacy-postgres run --rm api shell copy-from-postgres
+
+# 4. Start everything on SQL Server, and stop PostgreSQL.
+docker compose up -d
+docker compose --profile legacy-postgres stop postgres
+```
+
+A server that runs only workers needs only its `.env`: `MSSQL_HOST` set to the
+database server's address (and, on that server, `MSSQL_BIND=0.0.0.0` so the
+port is published beyond localhost), then `docker compose up -d --build`.
+
+Once the archive has run on SQL Server long enough to trust, the old data can
+go: `docker compose --profile legacy-postgres rm -f postgres` and
+`docker volume rm <project>_pgdata`, plus the `PG_*` lines in `.env`.
 
 ### Updating
 

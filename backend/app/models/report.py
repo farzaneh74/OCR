@@ -15,9 +15,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.db.types import UTCDateTime, utcnow
 from app.db.session import Base
 
 
@@ -69,13 +70,13 @@ class DocumentReport(Base):
     replied_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     replied_by_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    replied_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+        UTCDateTime(), server_default=utcnow(), nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+        UTCDateTime(), server_default=utcnow(), onupdate=utcnow(), nullable=False)
 
     attachments: Mapped[list["ReportAttachment"]] = relationship(
         back_populates="report", cascade="all, delete-orphan", order_by="ReportAttachment.id")
@@ -100,6 +101,6 @@ class ReportAttachment(Base):
     size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     object_key: Mapped[str] = mapped_column(String(512), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False)
+        UTCDateTime(), server_default=utcnow(), nullable=False)
 
     report: Mapped[DocumentReport] = relationship(back_populates="attachments")

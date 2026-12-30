@@ -1093,3 +1093,25 @@ def test_the_revision_carries_its_original_file_name(viewer_client, ready_docume
     body = viewer_client.get(f"{DOCUMENTS}/{document.uuid}").json()
 
     assert body["latest"]["source_filename"] == "sheet.png"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("what", ["revision", "document"])
+def test_a_delete_the_database_refuses_keeps_the_files(
+        admin_client, db, make_document, make_revision, fake_storage, monkeypatch, what):
+    """The files used to go first: a refused delete left the sheet listed, empty."""
+    document = make_document("34-04-01-M-U4-501")
+    revision = make_revision(document, revision_code="A", status="ready",
+                             minio_key_original="incoming/a.pdf")
+    fake_storage.put("incoming/a.pdf")
+    url = (f"{DOCUMENTS}/revisions/{revision.uuid}" if what == "revision"
+           else f"{DOCUMENTS}/{document.uuid}")
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("the database refused")
+
+    monkeypatch.setattr(type(db), "commit", refuse)
+    with pytest.raises(RuntimeError, match="refused"):
+        admin_client.delete(url)
+    assert fake_storage.deleted == []
+

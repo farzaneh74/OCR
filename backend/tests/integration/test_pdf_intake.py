@@ -333,3 +333,27 @@ def test_an_excel_list_of_pdfs_finds_and_queues_them(
     [args] = celery_tasks.args_for("ingest.scan_paths")
     assert sorted(args[1]) == ["PDF rar extract combined/%DA%A9%D8%A7_96.PDF",
                                "PDF rar extract combined/(AUTONICS)TIMER.pdf"]
+
+
+@pytest.mark.parametrize("dpi, small", [(150, True), (300, False), (0, False)])
+def test_the_picture_of_a_pdf_is_stored_small_and_the_models_still_read_it_full_size(
+        db, make_revision, fake_storage, models_up, seen_by_pipeline, monkeypatch, dpi, small):
+    """Full-size pictures filled the MinIO disk, and the panel showed blank sheets."""
+    import io
+
+    from app.tasks import pipeline_task
+    monkeypatch.setattr(pipeline_task.settings, "pdf_display_dpi", dpi)
+    revision = _pending(db, make_revision, fake_storage, make_pdf(), "a.pdf", "pdf")
+
+    _run(revision.id)
+
+    db.expire_all()
+    stored = db.get(Revision, revision.id)
+    read = seen_by_pipeline["image"]
+    picture = Image.open(io.BytesIO(fake_storage.get_bytes(stored.minio_key_display)))
+    assert stored.image_width == read.width
+    if small:
+        assert abs(picture.width * 2 - read.width) <= 1
+        assert picture.mode == "P" and len(picture.convert("RGB").getcolors()) <= 8
+    else:
+        assert picture.size == read.size

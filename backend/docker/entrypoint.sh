@@ -7,20 +7,39 @@ wait_for() {
   local host=$1 port=$2 name=$3
   echo "waiting for ${name} at ${host}:${port}…"
   for _ in $(seq 1 60); do
-    if (echo > /dev/tcp/"${host}"/"${port}") >/dev/null 2>&1; then
+    # `timeout`: a firewall that drops the packets instead of refusing them
+    # would otherwise hold each attempt for minutes, and this loop for hours.
+    if timeout 3 bash -c 'echo > "/dev/tcp/$0/$1"' "${host}" "${port}" >/dev/null 2>&1; then
       echo "${name} is up"; return 0
     fi
     sleep 2
   done
-  echo "gave up waiting for ${name}" >&2; return 1
+  echo "gave up waiting for ${name} at ${host}:${port}: check the address, the port and the firewall" >&2
+  return 1
 }
 
-wait_for "${PG_HOST:-postgres}" "${PG_PORT:-5432}" postgres
+# Settings under another name are ignored, and the defaults (sqlserver:1433)
+# would be used without a word. MSSQL is Microsoft SQL Server, not MySQL.
+if [ -z "${MSSQL_HOST:-}" ] && [ -z "${DATABASE_URL:-}" ]; then
+  echo "MSSQL_HOST is not set. The SQL Server settings in .env are MSSQL_HOST, MSSQL_PORT," >&2
+  echo "MSSQL_DATABASE, MSSQL_USER and MSSQL_PASSWORD (not SQLSERVER_* and not MYSQL_*)." >&2
+  exit 1
+fi
+
+# Only for a SQL Server too old for current TLS: see docker/openssl-legacy-tls.cnf.
+case "${MSSQL_LEGACY_TLS:-false}" in
+  true|1|yes) export OPENSSL_CONF=/etc/ssl/openssl-legacy-tls.cnf
+              echo "MSSQL_LEGACY_TLS: allowing TLS 1.0 and weak certificates for SQL Server" ;;
+esac
+
+wait_for "${MSSQL_HOST:-sqlserver}" "${MSSQL_PORT:-1433}" sqlserver
 
 case "${1:-api}" in
   api)
+    # Creates the SQL Server database if it is missing, every table on a new
+    # database, or upgrades an existing one. See app/db/schema.py.
     echo "running migrations…"
-    alembic upgrade head
+    python manage.py migrate
     exec uvicorn app.main:app --host 0.0.0.0 --port 8080 --proxy-headers
     ;;
   worker)

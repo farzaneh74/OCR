@@ -9,7 +9,9 @@ stack. Anything that would throttle a ~800k document bulk ingest is a bug.
 """
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 
 
 class Settings(BaseSettings):
@@ -17,6 +19,9 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        # Settings such as model_health_timeout_seconds start with "model_",
+        # which pydantic reserves by default and warns about on every start.
+        protected_namespaces=("settings_",),
     )
 
     # ── App ──────────────────────────────────────────────────────────────────
@@ -47,21 +52,63 @@ class Settings(BaseSettings):
     bootstrap_admin_username: str = "admin"
     bootstrap_admin_password: str = ""
 
-    # ── PostgreSQL ───────────────────────────────────────────────────────────
-    pg_host: str = "localhost"
+    # ── SQL Server: the archive's database ───────────────────────────────────
+    mssql_host: str = "localhost"
+    mssql_port: int = 1433
+    mssql_database: str = "naghshekhani"
+    mssql_user: str = "sa"
+    mssql_password: str = ""
+    # The ODBC driver installed in the image (backend/docker/odbc).
+    mssql_driver: str = "ODBC Driver 18 for SQL Server"
+    # Driver 18 encrypts by default. "yes" encrypts, "no" does not, "strict"
+    # is TDS 8 (SQL Server 2022). TrustServerCertificate accepts the server's
+    # own self-signed certificate, which is what an internal SQL Server has;
+    # set it to "no" once the server has a certificate your CA signed.
+    mssql_encrypt: str = "yes"
+    mssql_trust_server_certificate: str = "yes"
+    # PER PROCESS: every API worker and every Celery child builds its own pool.
+    # The old PG_POOL_SIZE / PG_MAX_OVERFLOW are still read when these are unset.
+    db_pool_size: int = Field(20, validation_alias=AliasChoices("DB_POOL_SIZE", "PG_POOL_SIZE"))
+    db_max_overflow: int = Field(40, validation_alias=AliasChoices("DB_MAX_OVERFLOW", "PG_MAX_OVERFLOW"))
+    # A full SQLAlchemy URL wins over the MSSQL_* parts when set (tests, tools).
+    database_url_override: str = Field("", validation_alias=AliasChoices("DATABASE_URL"))
+
+    @property
+    def database_url(self) -> str:
+        if self.database_url_override:
+            return self.database_url_override
+        return self.mssql_url(self.mssql_database)
+
+    def mssql_url(self, database: str) -> str:
+        """The SQL Server URL for `database` (the app's, or `master` to create
+        it). URL.create escapes a password with @, : or / in it."""
+        return URL.create(
+            "mssql+pyodbc", username=self.mssql_user, password=self.mssql_password,
+            host=self.mssql_host, port=self.mssql_port, database=database,
+            query={
+                "driver": self.mssql_driver,
+                "Encrypt": self.mssql_encrypt,
+                "TrustServerCertificate": self.mssql_trust_server_certificate,
+                # Strings over 4000 characters (a sheet's OCR text as JSON) are
+                # sent as NVARCHAR(max), not the deprecated NTEXT.
+                "LongAsMax": "Yes",
+            },
+        ).render_as_string(hide_password=False)
+
+    # ── PostgreSQL: the OLD database, read only by `manage.py copy-from-postgres`
+    # to move existing data into SQL Server once. Nothing else connects to it.
+    pg_host: str = "postgres"
     pg_port: int = 5432
     pg_dbname: str = "naghshekhani"
     pg_user: str = "admin"
     pg_password: str = "admin"
-    pg_pool_size: int = 20
-    pg_max_overflow: int = 40
 
     @property
-    def database_url(self) -> str:
-        return (
-            f"postgresql+psycopg2://{self.pg_user}:{self.pg_password}"
-            f"@{self.pg_host}:{self.pg_port}/{self.pg_dbname}"
-        )
+    def postgres_url(self) -> str:
+        return URL.create(
+            "postgresql+psycopg2", username=self.pg_user, password=self.pg_password,
+            host=self.pg_host, port=self.pg_port, database=self.pg_dbname,
+        ).render_as_string(hide_password=False)
 
     # ── Redis / Celery ───────────────────────────────────────────────────────
     redis_url: str = "redis://localhost:6379/0"
@@ -185,6 +232,11 @@ class Settings(BaseSettings):
     # the detector and OCR at the resolution they were calibrated on. Lower it to
     # trade legibility of small print for memory and speed on very large pages.
     pdf_render_dpi: int = 300
+    # The picture of a PDF the panel shows, saved in MinIO beside the PDF. Smaller
+    # than the one the models read: at 300 dpi in colour an A0 sheet takes tens of
+    # MB, many times its PDF, and filled the disk. At this size it is also stored
+    # in shades of grey. 0, or pdf_render_dpi and above, keeps full size and colour.
+    pdf_display_dpi: int = 150
 
     # ═════════════════════════════════════════════════════════════════════════
     # PIPELINE — values below are the notebook defaults, verbatim.

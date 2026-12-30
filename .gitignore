@@ -1,0 +1,14 @@
+/memory/conversations/
+/memory/local/
+/memory/inbox/private/
+/.codex/memory.local.json
+/.codex/hooks/__pycache__/
+/tests/memory/__pycache__/
+
+# Local deployment inputs and exported Docker images
+.env
+.env.*
+!.env.example
+/deployment/production_structure/*/docker-compose.yml
+/deployment/production_structure/*/docker-compose.yaml
+/backend/naghshekhani-app*.tar

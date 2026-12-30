@@ -1,0 +1,27 @@
+# Template only. Supply deployment values locally.
+
+services:
+  api:
+    image: naghshekhani-app:sqlserver1
+    restart: unless-stopped
+    command: ["api"]
+    env_file: .env
+    volumes:
+      - ${ARCHIVE_PATH}:/data/archive:ro
+    ports:
+      - "${BIND_IP:?required}:80:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    extra_hosts:
+      - "postgres:${POSTGRES_IP:?required}"
+      - "minio:${MINIO_IP:?required}"
+      - "neo4j:${NEO4J_IP:?required}"
+      - "qdrant:${QDRANT_IP:?required}"
+      - "redis:${REDIS_IP:?required}"
+      - "workers:${WORKERS_IP:?required}"
+      - "sqlserver:${SQLSERVER_IP:?required}"
+
+

@@ -7,7 +7,7 @@ edge and on the target node.
 Two properties of this graph matter:
 
   * Only the LATEST revision of a document is ever written. Superseded revisions
-    stay in PostgreSQL as history but never contribute nodes or edges, otherwise
+    stay in the database as history but never contribute nodes or edges, otherwise
     the graph would assert relationships that a later revision deleted.
   * References routinely point at drawings that have not been ingested yet — the
     archive arrives in no particular order. Those become stub nodes
@@ -73,7 +73,7 @@ SET d += $props, d.ingested = true
 // correcting a contractor from A to B left BY_CONTRACTOR pointing at BOTH, and
 // clearing it outright left A attached forever, because the FOREACH below is
 // skipped when the value is NULL. The document then reads as belonging to a
-// contractor it no longer has, and PostgreSQL and the graph disagree with no
+// contractor it no longer has, and the database and the graph disagree with no
 // error anywhere. Same for IN_UNIT and IN_SECTION when a sheet is re-filed.
 //
 // The old targets are collected because dropping the last edge into an Item,
